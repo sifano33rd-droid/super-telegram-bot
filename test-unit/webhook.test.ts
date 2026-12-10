@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { handleTelegramWebhook } from "../worker/bot/handler";
 import { makeFakeD1 } from "./fake-d1";
 import type { BotEnv } from "../worker/bot/env";
+import { runJobPipeline } from "../worker/agents/pipeline";
 
 const SECRET = "webhook-secret-123";
 const USER = 111222333;
@@ -117,5 +118,42 @@ describe("telegram webhook", () => {
 		expect(texts(t)[0]).toContain("ما قدرتش نكمل");
 		await post(t, update(31, "/tasks"));
 		expect(texts(t)[1]).toContain("[failed]");
+	});
+
+	it("/run starts a durable multi-agent job and /runs, /cancel, /resume work", async () => {
+		const pending: Promise<unknown>[] = [];
+		let created = 0;
+		const terminated: string[] = [];
+		t.env.AGENT_WORKFLOW = {
+			create: async ({ id, params }) => {
+				created++;
+				const step = async <T,>(_n: string, fn: () => Promise<T>) => fn();
+				pending.push(runJobPipeline(t.env, params.jobId, step, { fetchImpl: t.fetchImpl }));
+				return { id: id ?? "x" };
+			},
+			get: async (id: string) => ({
+				terminate: async () => void terminated.push(id),
+				status: async () => ({ status: "complete" }),
+			}),
+		};
+		await post(t, update(40, "/run لقالي خدمة واكتبلي إيميل"));
+		await Promise.all(pending);
+		expect(created).toBe(1);
+		expect(texts(t)[0]).toContain("بديت المهمة #1");
+		// the fake AI returns plain text, so the planner falls back to one sub-task and the job still finishes
+		expect(texts(t).at(-1)).toContain("النتيجة النهائية - المهمة #1");
+		await post(t, update(41, "/run لقالي خدمة واكتبلي إيميل"));
+		expect(texts(t).at(-1)).toContain("نفس الطلب");
+		expect(created).toBe(1);
+		await post(t, update(42, "/runs"));
+		expect(texts(t).at(-1)).toContain("#1 [كملت]");
+		await post(t, update(43, "/runs 1"));
+		expect(texts(t).at(-1)).toContain("النتيجة:");
+		await post(t, update(44, "/resume 1"));
+		expect(texts(t).at(-1)).toContain("كملت");
+		await post(t, update(45, "/cancel 1"));
+		expect(texts(t).at(-1)).toContain("من قبل");
+		await post(t, update(46, "/status"));
+		expect(texts(t).at(-1)).toContain("Workflows: مربوط");
 	});
 });

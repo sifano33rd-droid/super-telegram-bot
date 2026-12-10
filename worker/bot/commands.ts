@@ -5,6 +5,7 @@ import * as store from "../db/store";
 import type { BotEnv } from "./env";
 import { runAgent } from "./agent-runner";
 import { hashText } from "./util";
+import * as jobs from "../db/jobs";
 
 export const HELP_TEXT = [
 	"الأوامر / Commands:",
@@ -15,6 +16,10 @@ export const HELP_TEXT = [
 	"/business <طلبك> - فرص دخل وعملاء",
 	"/email <طلبك> - كتابة إيميل (ما يتبعثش وحدو)",
 	"/content <طلبك> - أفكار فيديو ومحتوى",
+	"/run <طلب كبير> - المشرف يقسمو على عدة وكلاء يخدمو في نفس الوقت، والمدقق يراجع",
+	"/runs - المهام الكبيرة | /runs <رقم> - تفاصيل ونتيجة",
+	"/resume <رقم> - كمّل مهمة حبست (الأجزاء اللي كملت ما تتعاودش)",
+	"/cancel <رقم> - وقف مهمة",
 	"/tasks - آخر المهام",
 	"/memory - الذاكرة | /memory add <نص> | /memory del <رقم>",
 	"/status - حالة النظام",
@@ -34,6 +39,7 @@ const USAGE: Record<string, string> = {
 export interface CommandContext {
 	env: BotEnv;
 	updateId: number;
+	chatId?: number;
 	fetchImpl?: typeof fetch;
 }
 
@@ -64,6 +70,7 @@ export async function handleCommand(cmd: string, args: string, ctx: CommandConte
 			const providers = buildProviders(env, Boolean(env.AI)).map((p) => `${p.name} (${p.model})`);
 			const usage = await store.providerUsageToday(env.DB);
 			const counts = await store.taskCounts(env.DB);
+			const jc = await jobs.jobCounts(env.DB);
 			const usageLines = usage.length
 				? usage.map((u) => `  ${u.provider}: ok ${u.ok}, failed ${u.failed}, last ${u.last_status ?? "-"}`).join("\n")
 				: "  ما كاين حتى استعمال اليوم";
@@ -73,6 +80,8 @@ export async function handleCommand(cmd: string, args: string, ctx: CommandConte
 				"استعمال اليوم:",
 				usageLines,
 				`المهام: done ${counts.done ?? 0}, failed ${counts.failed ?? 0}, running ${counts.running ?? 0}, queued ${counts.queued ?? 0}`,
+				`المهام الكبيرة (/run): done ${jc.done ?? 0}, partial ${jc.partial ?? 0}, failed ${jc.failed ?? 0}, running ${(jc.running ?? 0) + (jc.planning ?? 0) + (jc.verifying ?? 0) + (jc.queued ?? 0)}`,
+				`Workflows: ${env.AGENT_WORKFLOW ? "مربوط" : "ماهوش مربوط"}`,
 				"قاعدة البيانات: تخدم",
 			].join("\n");
 		}
@@ -100,6 +109,14 @@ export async function handleCommand(cmd: string, args: string, ctx: CommandConte
 			if (!items.length) return "الذاكرة فارغة. زيد بـ: /memory add <نص>";
 			return "الذاكرة:\n" + items.map((m) => `#${m.id} ${m.content}`).join("\n");
 		}
+		case "run":
+			return runCommand(args, ctx);
+		case "runs":
+			return runsCommand(args, ctx);
+		case "resume":
+			return resumeCommand(args, ctx);
+		case "cancel":
+			return cancelCommand(args, ctx);
 		default: {
 			const agentId = COMMAND_TO_AGENT[cmd];
 			if (!agentId) return `ما نعرفش هذا الأمر: /${cmd}\n\n${HELP_TEXT}`;
@@ -128,4 +145,120 @@ export async function runTask(agentId: keyof typeof AGENTS, input: string, ctx: 
 		await store.updateTask(env.DB, task.id, { status: "failed", error: err instanceof Error ? err.message.slice(0, 300) : "error" });
 		return "ما قدرتش نكمل: كل مزودي AI ما جاوبوش (ولا ما كاين حتى مفتاح). عاود من بعد شوية، ولا شوف /status.";
 	}
+}
+
+// ---------------- Phase 2: multi-agent jobs ----------------
+
+const STATUS_AR: Record<string, string> = {
+	queued: "في الانتظار",
+	planning: "المشرف يخطط",
+	running: "الوكلاء يخدمو",
+	verifying: "المدقق يراجع",
+	done: "كملت",
+	partial: "كملت ناقصة",
+	failed: "فشلت",
+	cancelled: "توقفت",
+};
+const st = (s: string) => STATUS_AR[s] ?? s;
+const short = (s: string, n: number) => (s.length > n ? s.slice(0, n) + "..." : s);
+
+function parseId(args: string): number | null {
+	const id = Number(args.trim().replace(/^#/, ""));
+	return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+/** Start (or restart) the durable Workflow for a job. */
+export async function startJobWorkflow(env: BotEnv, jobId: number): Promise<string> {
+	if (!env.AGENT_WORKFLOW) return "الـ Workflow ماهوش مربوط (AGENT_WORKFLOW). شوف README.ar.md";
+	const runs = await jobs.incrementRuns(env.DB, jobId);
+	const instanceId = `job-${jobId}-${runs}-${Date.now().toString(36)}`;
+	try {
+		const inst = await env.AGENT_WORKFLOW.create({ id: instanceId, params: { jobId } });
+		await jobs.updateJob(env.DB, jobId, { workflow_id: inst.id });
+	} catch (err) {
+		await jobs.updateJob(env.DB, jobId, { status: "failed", error: `workflow start: ${err instanceof Error ? err.message.slice(0, 200) : "error"}` });
+		return `ما قدرتش نبدا المهمة #${jobId} (Workflows). عاود بـ /resume ${jobId} من بعد شوية.`;
+	}
+	return [
+		`بديت المهمة #${jobId}.`,
+		"المشرف يقسمها على الوكلاء ويخدمو في نفس الوقت، ومن بعد المدقق يراجع ويجمع.",
+		"نبعثلك الخطة والنتيجة هنا (ممكن تاخذ دقيقة ولا زوج).",
+		`تابع: /runs ${jobId}   وقف: /cancel ${jobId}`,
+	].join("\n");
+}
+
+async function runCommand(args: string, ctx: CommandContext): Promise<string> {
+	const { env } = ctx;
+	if (!args) return "مثال: /run لقالي وظائف reception في كرواتيا، اكتبلي إيميل تقديم بالإنجليزية، وعطيني 3 أفكار فيديو للحانوت";
+	if (!env.AGENT_WORKFLOW) return "الـ Workflow ماهوش مربوط (AGENT_WORKFLOW). شوف README.ar.md";
+	if (ctx.chatId == null) return "ما لقيتش رقم المحادثة.";
+	const { job, existing } = await jobs.createJob(env.DB, ctx.chatId, args.slice(0, 4000));
+	if (existing) return `نفس الطلب راهو مسجل (#${job.id}، ${st(job.status)}). شوف /runs ${job.id}`;
+	return startJobWorkflow(env, job.id);
+}
+
+async function runsCommand(args: string, ctx: CommandContext): Promise<string> {
+	const { env } = ctx;
+	const id = parseId(args);
+	if (args && !id) return "اكتب رقم المهمة: /runs 3";
+	if (!id) {
+		const list = await jobs.listJobs(env.DB, 8);
+		if (!list.length) return "ما كاين حتى مهمة كبيرة بعد. جرب: /run <طلبك>";
+		return list.map((j) => `#${j.id} [${st(j.status)}] ${j.done}/${j.total}: ${short(j.request, 60)}`).join("\n");
+	}
+	const job = await jobs.getJob(env.DB, id);
+	if (!job) return `ما لقيتش المهمة #${id}.`;
+	const subs = await jobs.listSubtasks(env.DB, id);
+	const lines = [`المهمة #${id}: ${st(job.status)}`, `الطلب: ${short(job.request, 300)}`];
+	if (subs.length) {
+		lines.push("الأجزاء:");
+		for (const s of subs) {
+			const name = AGENTS[s.agent as keyof typeof AGENTS]?.nameAr ?? s.agent;
+			lines.push(`${s.idx + 1}) [${s.status}] ${name}: ${short(s.input, 100)}${s.status === "failed" && s.error ? ` (${short(s.error, 80)})` : ""}`);
+		}
+	}
+	if (job.final) lines.push("", "النتيجة:", job.final);
+	else if (job.status === "failed" || job.status === "partial") lines.push("", `كمّلها بـ /resume ${id}`);
+	return lines.join("\n");
+}
+
+async function isWorkflowAlive(env: BotEnv, workflowId: string | null): Promise<boolean> {
+	if (!workflowId || !env.AGENT_WORKFLOW) return false;
+	try {
+		const s = await (await env.AGENT_WORKFLOW.get(workflowId)).status();
+		return ["queued", "running", "waiting", "waitingForPause", "paused"].includes(s.status);
+	} catch {
+		return false;
+	}
+}
+
+async function resumeCommand(args: string, ctx: CommandContext): Promise<string> {
+	const { env } = ctx;
+	const id = parseId(args);
+	if (!id) return "اكتب رقم المهمة: /resume 3";
+	const job = await jobs.getJob(env.DB, id);
+	if (!job) return `ما لقيتش المهمة #${id}.`;
+	if (job.status === "done") return `المهمة #${id} كملت. النتيجة: /runs ${id}`;
+	if (await isWorkflowAlive(env, job.workflow_id)) return `المهمة #${id} راهي تخدم دروك (${st(job.status)}). استنى شوية.`;
+	await jobs.resetForResume(env.DB, id);
+	const reply = await startJobWorkflow(env, id);
+	return `نكمّل المهمة #${id}. الأجزاء اللي كملت ما تتعاودش.\n${reply}`;
+}
+
+async function cancelCommand(args: string, ctx: CommandContext): Promise<string> {
+	const { env } = ctx;
+	const id = parseId(args);
+	if (!id) return "اكتب رقم المهمة: /cancel 3";
+	const job = await jobs.getJob(env.DB, id);
+	if (!job) return `ما لقيتش المهمة #${id}.`;
+	if (jobs.FINISHED.includes(job.status)) return `المهمة #${id} ${st(job.status)} من قبل.`;
+	await jobs.updateJob(env.DB, id, { status: "cancelled" });
+	if (job.workflow_id && env.AGENT_WORKFLOW) {
+		try {
+			await (await env.AGENT_WORKFLOW.get(job.workflow_id)).terminate();
+		} catch {
+			// already finished or not found: the D1 status stops it anyway
+		}
+	}
+	return `توقفت المهمة #${id}. تقدر تكملها من بعد بـ /resume ${id}`;
 }

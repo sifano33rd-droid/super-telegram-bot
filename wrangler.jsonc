@@ -25,6 +25,12 @@
 			"name": "my-workflow",
 			"binding": "MY_WORKFLOW",
 			"class_name": "MyWorkflow"
+		},
+		{
+			/** Phase 2: one durable run per /run job (plan, parallel agents, verification). */
+			"name": "agent-workflow",
+			"binding": "AGENT_WORKFLOW",
+			"class_name": "AgentWorkflow"
 		}
 	],
 	/**

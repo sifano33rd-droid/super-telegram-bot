@@ -52,3 +52,36 @@ export async function runAgent(
 		throw err;
 	}
 }
+
+/** One direct model call with a custom system prompt (used by the Supervisor planner). */
+export async function callModel(
+	env: BotEnv,
+	system: string,
+	user: string,
+	opts: { maxTokens?: number; temperature?: number; fetchImpl?: typeof fetch } = {},
+): Promise<AgentRunResult> {
+	const providers = buildProviders(env, Boolean(env.AI));
+	if (!providers.length) {
+		throw new AllProvidersFailedError([{ provider: "none", ok: false, error: "no AI provider configured" }]);
+	}
+	try {
+		const res = await chatWithFallback(
+			providers,
+			[
+				{ role: "system", content: system },
+				{ role: "user", content: user },
+			],
+			{
+				fetchImpl: opts.fetchImpl,
+				ai: env.AI as unknown as { run(model: string, input: unknown): Promise<unknown> } | undefined,
+				maxTokens: opts.maxTokens,
+				temperature: opts.temperature,
+			},
+		);
+		await store.logProviderAttempts(env.DB, res.attempts);
+		return { text: res.text, provider: res.provider };
+	} catch (err) {
+		if (err instanceof AllProvidersFailedError) await store.logProviderAttempts(env.DB, err.attempts);
+		throw err;
+	}
+}

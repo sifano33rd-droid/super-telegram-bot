@@ -1,6 +1,7 @@
 // Export the Workflow and Durable Object classes
 export { MyWorkflow } from "./workflow";
 export { WorkflowStatusDO } from "./durable-object";
+export { AgentWorkflow } from "./agent-workflow";
 import { handleTelegramWebhook } from "./bot/handler";
 import type { BotEnv } from "./bot/env";
 

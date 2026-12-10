@@ -60,7 +60,7 @@ export async function processMessage(env: BotEnv, update: TgUpdate, fetchImpl?: 
 		const { command, args } = parseCommand(text);
 		let reply: string;
 		if (command) {
-			reply = await handleCommand(command, args, { env, updateId: update.update_id, fetchImpl: f });
+			reply = await handleCommand(command, args, { env, updateId: update.update_id, chatId, fetchImpl: f });
 		} else {
 			await store.addMessage(env.DB, "user", text);
 			reply = await runTask("supervisor", text, { env, updateId: update.update_id, fetchImpl: f });

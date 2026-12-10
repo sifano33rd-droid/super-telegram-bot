@@ -1,6 +1,6 @@
 /** Minimal D1 stand-in backed by node:sqlite so unit tests run the real SQL schema. */
 import { DatabaseSync } from "node:sqlite";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 
 class Stmt {
 	constructor(private db: DatabaseSync, private sql: string, private params: unknown[] = []) {}
@@ -24,7 +24,10 @@ class Stmt {
 
 export function makeFakeD1() {
 	const db = new DatabaseSync(":memory:");
-	db.exec(readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8"));
+	const dir = new URL("../migrations/", import.meta.url);
+	for (const f of readdirSync(dir).filter((n) => n.endsWith(".sql")).sort()) {
+		db.exec(readFileSync(new URL(f, dir), "utf8"));
+	}
 	return {
 		prepare: (sql: string) => new Stmt(db, sql),
 		batch: async (stmts: Stmt[]) => stmts.map((s) => s.execNow()),

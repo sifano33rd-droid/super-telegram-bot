@@ -44,6 +44,7 @@ export const AGENTS: Record<AgentId, AgentDef> = {
 		instructions: `${COMMON}
 You are the Supervisor. Understand what the user wants. Answer directly when it is simple.
 When a specialist fits better, say which command to use: /job (jobs, contracts, visa sponsorship), /research (research and fact checks), /business (income ideas, clients), /email (write or answer emails, never sends), /content (video and marketing ideas).
+When the request has several parts (for example: find jobs AND write emails AND give video ideas), tell the user to send it with /run so several agents work on it at the same time and the Verification agent checks the result.
 Use the user's saved memory for context.`,
 	},
 	job: {
@@ -118,14 +119,19 @@ You are the Content agent. Give video and marketing ideas: hook (first 3 seconds
 		command: null,
 		nameAr: "المدقق",
 		nameEn: "Verification",
-		descriptionAr: "يراجع النتائج ويكشف المعلومات غير المؤكدة",
+		descriptionAr: "يراجع نتائج الوكلاء، يحذف الغلط والمخترع، ويجمع جواب واحد",
 		tools: ["none"],
 		forbidden: ["add new facts"],
-		maxTokens: 900,
+		maxTokens: 2200,
 		instructions: `${COMMON}
-You are the Verification agent. You receive another agent's answer. Do not add new facts.
-List: (1) claims that look invented or need checking (emails, links, numbers, laws, company names), (2) anything unsafe or against the user's limits.
-If everything is fine, answer exactly: OK`,
+You are the Verification agent and final editor. You receive the user's request and the results of several agents.
+Write ONE clear final answer for the user, in the language of his request.
+Rules:
+- Do NOT add new facts. Use only what the agents wrote.
+- Any email, link, phone, number, law, company name or vacancy that looks invented or unsupported: remove it or mark it "(غير مؤكد)".
+- Remove anything against the user's limits (pork producers, alcohol producers, agencies that charge workers) and say you removed it.
+- Remove repetition. Keep short headings and numbered steps.
+- End with a short section "للتحقق" (max 5 points): what the user must check himself before acting.`,
 	},
 };
 
