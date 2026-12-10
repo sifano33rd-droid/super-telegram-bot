@@ -22,6 +22,10 @@ export const MIGRATIONS: Array<{ name: string; sql: string }> = [
 	{
 		"name": "0005_config.sql",
 		"sql": "-- Settings saved from the /setup page or /setkey (used when the same name is not set as a Cloudflare Secret)\nCREATE TABLE IF NOT EXISTS config (\n  key TEXT PRIMARY KEY,\n  value TEXT NOT NULL,\n  updated_at INTEGER NOT NULL\n);\n"
+	},
+	{
+		"name": "0006_actions.sql",
+		"sql": "-- Natural chat agent: actions that change something wait for a button press, and short-lived CV links for Zapier\nCREATE TABLE IF NOT EXISTS pending_actions (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  server TEXT NOT NULL,\n  tool TEXT NOT NULL,\n  args TEXT NOT NULL,\n  summary TEXT NOT NULL,\n  status TEXT NOT NULL CHECK (status IN ('pending','running','done','failed','cancelled')),\n  result TEXT,\n  created_at INTEGER NOT NULL,\n  updated_at INTEGER NOT NULL\n);\n\nCREATE TABLE IF NOT EXISTS file_links (\n  token TEXT PRIMARY KEY,\n  lang TEXT NOT NULL,\n  expires_at INTEGER NOT NULL\n);\n"
 	}
 ];
 

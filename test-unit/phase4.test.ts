@@ -328,3 +328,4 @@ describe("adding MCP servers from Telegram", () => {
 		expect(t.texts().at(-1)).toContain("تنحى zapier");
 	});
 });
+});

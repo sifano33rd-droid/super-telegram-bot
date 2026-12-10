@@ -35,6 +35,8 @@ export interface BotEnv {
 	MCP_SERVERS?: string;
 	/** MCP servers added from Telegram with /mcp add (JSON, stored in D1). */
 	MCP_SERVERS_USER?: string;
+	/** Public origin of this Worker (set per request), used for short-lived CV links. */
+	PUBLIC_ORIGIN?: string;
 	/** Phase 2: Cloudflare Workflow that runs multi-agent jobs (binding from wrangler.jsonc). */
 	AGENT_WORKFLOW?: AgentWorkflowBinding;
 }

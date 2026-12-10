@@ -9,6 +9,8 @@ import { addContacted, listContacted, isContacted } from "../db/contacted";
 import { buildMime } from "./mime";
 import { sendSmtp, SmtpError, type SmtpConnect } from "./smtp";
 import type { Button } from "../bot/telegram";
+import { allMcpServers, clientFor, findZapier } from "../tools/mcp";
+import { createFileLink } from "../db/actions";
 
 export interface Reply {
 	text: string;
@@ -57,7 +59,7 @@ export async function preview(env: BotEnv, row: outbox.OutboxRow): Promise<Reply
 	const before = await outbox.lastSentTo(env.DB, row.to_addr);
 	if (before && before.id !== row.id) warnings.push(`تنبيه: بعثت لهذا العنوان قبل (#${before.id}).`);
 	else if (isContacted(row.to_addr, new Set(await listContacted(env.DB)))) warnings.push("تنبيه: هذا العنوان ولا الموقع في قائمة اللي راسلتهم.");
-	if (!env.GMAIL_ADDRESS || !env.GMAIL_APP_PASSWORD) warnings.push("الإرسال ماهوش مفعل: زيد GMAIL_ADDRESS و GMAIL_APP_PASSWORD في Cloudflare.");
+	if ((!env.GMAIL_ADDRESS || !env.GMAIL_APP_PASSWORD) && !findZapier(allMcpServers(env))) warnings.push("الإرسال ماهوش مفعل: اربط Zapier (/mcp add zapier الرابط) ولا زيد GMAIL_APP_PASSWORD.");
 	const text = [
 		`مسودة #${row.id} (${statusAr(row.status)})`,
 		`إلى: ${row.to_addr}`,
@@ -100,7 +102,7 @@ export async function outboxCommand(env: BotEnv, args: string): Promise<Reply> {
 const dailyLimit = (env: BotEnv) => Math.max(1, Number(env.EMAIL_DAILY_LIMIT || "20"));
 
 /** Handle a button press. Returns the message to send back. */
-export async function handleOutboxButton(env: BotEnv, data: string, connect: SmtpConnect | undefined): Promise<string> {
+export async function handleOutboxButton(env: BotEnv, data: string, connect: SmtpConnect | undefined, fetchImpl?: typeof fetch): Promise<string> {
 	const m = /^ob:(send|cv|cancel):(\d+)$/.exec(data);
 	if (!m) return "زر ماهوش معروف.";
 	const [, action, idStr] = m;
@@ -111,16 +113,35 @@ export async function handleOutboxButton(env: BotEnv, data: string, connect: Smt
 	if (row.status === "sent") return `المسودة #${id} تبعثت من قبل. ما نعاودش نبعثها.`;
 	if (row.status === "sending") return `المسودة #${id} راهي تتبعث.`;
 	if (row.status === "cancelled") return `المسودة #${id} ملغية.`;
-	if (!env.GMAIL_ADDRESS || !env.GMAIL_APP_PASSWORD) return "الإرسال ماهوش مفعل: زيد GMAIL_ADDRESS و GMAIL_APP_PASSWORD في Cloudflare (شوف README.ar.md).";
-	if (!connect) return "الإرسال ماهوش متاح هنا (SMTP).";
+	const smtpReady = Boolean(env.GMAIL_ADDRESS && env.GMAIL_APP_PASSWORD && connect);
+	const zapier = smtpReady ? undefined : findZapier(allMcpServers(env));
+	if (!smtpReady && !zapier) return "الإرسال ماهوش مفعل: اربط Zapier (/mcp add zapier الرابط) ولا زيد GMAIL_APP_PASSWORD.";
 	if ((await outbox.sentToday(env.DB)) >= dailyLimit(env)) return `وصلت الحد اليومي (${dailyLimit(env)} إيميل). هذا باش ما يتبلوكاش حساب Gmail. عاود غدوة.`;
 	const withCv = action === "cv";
 	const cv = withCv ? await outbox.getCvFor(env.DB, row.lang) : null;
 	if (withCv && !cv) return "ما كاينش CV محفوظ. ابعث PDF للبوت واكتب معاه /cv en";
 	if (!(await outbox.claimForSending(env.DB, id, withCv))) return `المسودة #${id} راهي تتبعث ولا تبعثت.`;
+	if (zapier) {
+		try {
+			let fileUrl: string | undefined;
+			if (cv) {
+				if (!env.PUBLIC_ORIGIN) throw new Error("ما نقدرش نصنع رابط للـ CV");
+				const token = await createFileLink(env.DB, cv.lang);
+				fileUrl = `${env.PUBLIC_ORIGIN}/f/${token}/${encodeURIComponent(cv.filename)}`;
+			}
+			await sendViaZapier(env, zapier, { to: row.to_addr, subject: row.subject, body: row.body, fileUrl }, fetchImpl);
+			await outbox.markSent(env.DB, id);
+			await addContacted(env.DB, [row.to_addr]);
+			return `تبعث الإيميل #${id} إلى ${row.to_addr} عن طريق Zapier${cv ? ` مع ${cv.filename}` : " بلا CV"}. تلقاه في Sent تاع Gmail.`;
+		} catch (err) {
+			const msg = err instanceof Error ? err.message.slice(0, 200) : "خطأ";
+			await outbox.markFailed(env.DB, id, msg);
+			return `ما تبعثش الإيميل #${id}: ${msg}\nتقدر تعاود من /outbox ${id}`;
+		}
+	}
 	try {
 		const mime = buildMime({
-			fromAddr: env.GMAIL_ADDRESS,
+			fromAddr: env.GMAIL_ADDRESS!,
 			fromName: env.EMAIL_FROM_NAME || "Seif Eddine Merabet",
 			to: row.to_addr,
 			subject: row.subject,
@@ -128,9 +149,9 @@ export async function handleOutboxButton(env: BotEnv, data: string, connect: Smt
 			attachment: cv ? { filename: cv.filename, mime: cv.mime, data: cv.data } : undefined,
 		});
 		await sendSmtp(
-			connect,
-			{ host: env.SMTP_HOST || "smtp.gmail.com", port: Number(env.SMTP_PORT || "465"), user: env.GMAIL_ADDRESS, pass: env.GMAIL_APP_PASSWORD },
-			{ from: env.GMAIL_ADDRESS, to: row.to_addr },
+			connect!,
+			{ host: env.SMTP_HOST || "smtp.gmail.com", port: Number(env.SMTP_PORT || "465"), user: env.GMAIL_ADDRESS!, pass: env.GMAIL_APP_PASSWORD! },
+			{ from: env.GMAIL_ADDRESS!, to: row.to_addr },
 			mime,
 		);
 		await outbox.markSent(env.DB, id);
@@ -141,4 +162,26 @@ export async function handleOutboxButton(env: BotEnv, data: string, connect: Smt
 		await outbox.markFailed(env.DB, id, msg);
 		return `ما تبعثش الإيميل #${id}: ${msg}\nتقدر تعاود من /outbox ${id}`;
 	}
+}
+
+/** Send through the user's Zapier MCP server (Gmail "Send Email"). The CV is attached from a short-lived link. */
+export async function sendViaZapier(
+	env: BotEnv,
+	cfg: import("../tools/mcp").McpServerConfig,
+	mail: { to: string; subject: string; body: string; fileUrl?: string },
+	f?: typeof fetch,
+): Promise<string> {
+	const client = clientFor(env as unknown as Record<string, unknown>, cfg, f);
+	await client.initialize();
+	const params: Record<string, unknown> = {
+		to: [mail.to],
+		subject: mail.subject,
+		body: mail.body,
+		body_type: "plain",
+		from_name: env.EMAIL_FROM_NAME || "Seif Eddine Merabet",
+	};
+	if (mail.fileUrl) params.file = [mail.fileUrl];
+	const out = await client.callTool("execute_zapier_write_action", { selected_api: "GoogleMailV2CLIAPI", action: "message", tool_name: "gmail_send_email", params });
+	if (/"error"\s*:/.test(out) && !/"results"\s*:/.test(out)) throw new Error(`Zapier: ${out.slice(0, 180)}`);
+	return out;
 }

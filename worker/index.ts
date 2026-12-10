@@ -5,6 +5,7 @@ export { AgentWorkflow } from "./agent-workflow";
 import { handleTelegramWebhook } from "./bot/handler";
 import { cfSmtpConnect } from "./email/cf-socket";
 import { handleSetup } from "./bot/setup";
+import { handleFileLink } from "./bot/file-link";
 import { withConfig } from "./db/config";
 import type { BotEnv } from "./bot/env";
 
@@ -23,7 +24,11 @@ export default {
 
 		// Telegram multi-agent bot (added). Existing demo routes below are unchanged.
 		if (url.pathname === "/telegram/webhook") {
-			return handleTelegramWebhook(request, await withConfig(env as unknown as BotEnv), ctx, undefined, { smtpConnect: cfSmtpConnect });
+			const botEnv = { ...(await withConfig(env as unknown as BotEnv)), PUBLIC_ORIGIN: url.origin };
+			return handleTelegramWebhook(request, botEnv, ctx, undefined, { smtpConnect: cfSmtpConnect });
+		}
+		if (url.pathname.startsWith("/f/")) {
+			return handleFileLink(request, await withConfig(env as unknown as BotEnv));
 		}
 		if (url.pathname === "/setup") {
 			return handleSetup(request, await withConfig(env as unknown as BotEnv));

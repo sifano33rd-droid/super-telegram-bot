@@ -12,7 +12,9 @@ import type { SmtpConnect } from "../email/smtp";
 import { ensureSchema } from "../db/schema";
 import { readConfig, setConfig, USER_SETTABLE, type ConfigKey } from "../db/config";
 import { tgCall } from "./telegram";
-import { loadMcpServers } from "../tools/mcp";
+import { loadMcpServers, allMcpServers, clientFor } from "../tools/mcp";
+import { runChatAgent, NoToolModelError } from "../agents/chat-agent";
+import { getAction, claimAction, finishAction, cancelAction } from "../db/actions";
 
 export interface HandlerDeps {
 	smtpConnect?: SmtpConnect;
@@ -171,11 +173,51 @@ async function respondToText(env: BotEnv, chatId: number, updateId: number, text
 	if (command) {
 		reply = await handleCommand(command, args, { env, updateId, chatId, fetchImpl: f });
 	} else {
+		// Natural chat: the model picks the tools itself (search, pages, memory, email drafts, MCP apps).
+		let extra: Array<{ text: string; buttons?: import("./telegram").Button[][] }> = [];
+		try {
+			const r = await runChatAgent(env, text, { fetchImpl: f });
+			reply = r.text;
+			extra = r.extra;
+		} catch (err) {
+			if (!(err instanceof NoToolModelError)) console.error("chat agent failed:", err instanceof Error ? err.message : "unknown");
+			reply = await runTask("supervisor", text, { env, updateId, fetchImpl: f });
+		}
 		await store.addMessage(env.DB, "user", text);
-		reply = await runTask("supervisor", text, { env, updateId, fetchImpl: f });
 		await store.addMessage(env.DB, "assistant", replyText(reply));
+		await sendReply(token, chatId, reply, f);
+		for (const x of extra) await sendReply(token, chatId, x, f);
+		return;
 	}
 	await sendReply(token, chatId, reply, f);
+}
+
+/** Approve or cancel an MCP action prepared by the chat agent. Runs at most once. */
+async function handleActionButton(env: BotEnv, data: string, f: typeof fetch): Promise<string> {
+	const m = /^ac:(ok|no):(\d+)$/.exec(data);
+	if (!m) return "زر ماهوش معروف.";
+	const id = Number(m[2]);
+	const row = await getAction(env.DB, id);
+	if (!row) return `ما لقيتش الطلب #${id}.`;
+	if (m[1] === "no") return (await cancelAction(env.DB, id)) ? `تلغى الطلب #${id}.` : `الطلب #${id} ماهوش يستنى.`;
+	if (!(await claimAction(env.DB, id))) return `الطلب #${id} تنفذ ولا تلغى من قبل.`;
+	const cfg = allMcpServers(env).find((s) => s.name === row.server);
+	if (!cfg) {
+		await finishAction(env.DB, id, "failed", "server missing");
+		return `الخادم ${row.server} ماهوش مربوط.`;
+	}
+	try {
+		const client = clientFor(env as unknown as Record<string, unknown>, cfg, f);
+		await client.initialize();
+		const out = await client.callTool(row.tool, JSON.parse(row.args) as Record<string, unknown>);
+		await finishAction(env.DB, id, "done", out);
+		await store.addMessage(env.DB, "assistant", `(نفذت الطلب #${id}: ${row.server}/${row.tool})`);
+		return `تم الطلب #${id}.\n${out.slice(0, 1500)}`;
+	} catch (err) {
+		const msg = err instanceof Error ? err.message.slice(0, 300) : "خطأ";
+		await finishAction(env.DB, id, "failed", msg);
+		return `ما تنفذش الطلب #${id}: ${msg}`;
+	}
 }
 
 export async function processMessage(env: BotEnv, update: TgUpdate, fetchImpl?: typeof fetch): Promise<void> {
@@ -309,8 +351,14 @@ export async function processCallback(env: BotEnv, update: TgUpdate, fetchImpl?:
 		if (!(await store.markUpdateProcessed(env.DB, update.update_id))) return;
 		await answerCallback(token, cq.id, "راني نخدم...", f);
 		const data = cq.data ?? "";
+		if (data.startsWith("ac:")) {
+			const r = await handleActionButton(env, data, f);
+			if (cq.message) await clearButtons(token, chatId, cq.message.message_id, f);
+			await sendText(token, chatId, r, f);
+			return;
+		}
 		if (!data.startsWith("ob:")) return;
-		const result = await handleOutboxButton(env, data, deps.smtpConnect);
+		const result = await handleOutboxButton(env, data, deps.smtpConnect, fetchImpl);
 		if (cq.message && !result.includes("تعاود من")) await clearButtons(token, chatId, cq.message.message_id, f);
 		await sendText(token, chatId, result, f);
 	} catch (err) {

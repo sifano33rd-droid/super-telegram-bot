@@ -19,6 +19,8 @@ export interface McpServerConfig {
 export interface McpTool {
 	name: string;
 	description?: string;
+	inputSchema?: unknown;
+	annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
 }
 
 export class McpError extends Error {}
@@ -144,7 +146,7 @@ export class McpClient {
 		let cursor: string | undefined;
 		for (let page = 0; page < 5; page++) {
 			const r = (await this.request("tools/list", cursor ? { cursor } : {})) as { tools?: McpTool[]; nextCursor?: string };
-			out.push(...(r?.tools ?? []).map((t) => ({ name: t.name, description: t.description })));
+			out.push(...(r?.tools ?? []).map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, annotations: t.annotations })));
 			if (!r?.nextCursor) break;
 			cursor = r.nextCursor;
 		}
@@ -185,4 +187,25 @@ export function maskUrl(url: string): string {
 export function clientFor(env: Record<string, unknown>, cfg: McpServerConfig, f?: typeof fetch): McpClient {
 	const token = cfg.token ?? (cfg.token_secret ? (env[cfg.token_secret] as string | undefined) : undefined);
 	return new McpClient(cfg, token, f);
+}
+
+/** True when a tool only reads data, so the chat agent may run it without asking. */
+export function isReadOnlyTool(name: string, annotations?: { readOnlyHint?: boolean }): boolean {
+	if (annotations?.readOnlyHint === true) return true;
+	const n = name.toLowerCase();
+	if (/(send|create|delete|remove|update|write|enable|disable|publish|run_|manage|add_|set_|upload|post|cancel|import|discard|provision|feedback)/.test(n)) return false;
+	return /^(inspect|list|get|search|find|read|discover|fetch|query|check|lookup|execute_zapier_read)/.test(n);
+}
+
+/** The Zapier server (by name or URL), if one is configured. */
+export function findZapier(servers: McpServerConfig[]): McpServerConfig | undefined {
+	return servers.find((s) => s.name === "zapier") ?? servers.find((s) => /(^|\.)zapier\.com$/i.test(safeHost(s.url)));
+}
+
+function safeHost(u: string): string {
+	try {
+		return new URL(u).hostname;
+	} catch {
+		return "";
+	}
 }
