@@ -26,6 +26,10 @@ export const MIGRATIONS: Array<{ name: string; sql: string }> = [
 	{
 		"name": "0006_actions.sql",
 		"sql": "-- Natural chat agent: actions that change something wait for a button press, and short-lived CV links for Zapier\nCREATE TABLE IF NOT EXISTS pending_actions (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  server TEXT NOT NULL,\n  tool TEXT NOT NULL,\n  args TEXT NOT NULL,\n  summary TEXT NOT NULL,\n  status TEXT NOT NULL CHECK (status IN ('pending','running','done','failed','cancelled')),\n  result TEXT,\n  created_at INTEGER NOT NULL,\n  updated_at INTEGER NOT NULL\n);\n\nCREATE TABLE IF NOT EXISTS file_links (\n  token TEXT PRIMARY KEY,\n  lang TEXT NOT NULL,\n  expires_at INTEGER NOT NULL\n);\n"
+	},
+	{
+		"name": "0007_audit.sql",
+		"sql": "-- Phase 9: audit log of external actions and security events (values redacted, never secrets)\nCREATE TABLE IF NOT EXISTS audit_log (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  ts INTEGER NOT NULL,\n  actor TEXT NOT NULL,\n  action TEXT NOT NULL,\n  target TEXT,\n  status TEXT NOT NULL,\n  detail TEXT\n);\nCREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log (ts);\n"
 	}
 ];
 

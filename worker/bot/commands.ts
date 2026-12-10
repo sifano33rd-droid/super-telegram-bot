@@ -1,5 +1,7 @@
 /** Telegram command handlers. Replies are plain text; Arabic by default with English where useful. */
 import { AGENTS, COMMAND_TO_AGENT } from "../agents/registry";
+import { configHealth } from "../db/config";
+import { recentAudit } from "../security/audit";
 import { buildProviders } from "../ai/provider";
 import * as store from "../db/store";
 import type { BotEnv } from "./env";
@@ -37,7 +39,8 @@ export const HELP_TEXT = [
 	"/setkey <اسم> <مفتاح> - زيد مفتاح (gemini، groq، tavily، gmail، gmailpass). الرسالة تتمسح وحدها",
 	"/tasks - آخر المهام",
 	"/memory - الذاكرة | /memory add <نص> | /memory del <رقم>",
-	"/status - حالة النظام",
+	"/status - حالة النظام والأمان",
+	"/audit - آخر العمليات الخارجية (بلا مفاتيح)",
 	"/help - المساعدة",
 	"",
 	"أي رسالة بلا أمر يجاوب عليها المشرف (Supervisor).",
@@ -100,7 +103,13 @@ export async function handleCommand(cmd: string, args: string, ctx: CommandConte
 				`إرسال الإيميل: ${env.GMAIL_ADDRESS && env.GMAIL_APP_PASSWORD ? "مفعل" : "ماهوش مفعل"} | MCP: ${allMcpServers(env).length} خادم`,
 				`البحث في الأنترنت: ${env.WEB_RESEARCH === "off" ? "مطفي" : searchProviders(env).join(" > ") || "ما كاين حتى مزود. زيد TAVILY_API_KEY ولا GEMINI_API_KEY"}`,
 				"قاعدة البيانات: تخدم",
+				await securityLine(env),
 			].join("\n");
+		}
+		case "audit": {
+			const rows = await recentAudit(env.DB, 15);
+			if (!rows.length) return "السجل فارغ.";
+			return rows.map((r) => `#${r.id} ${fmtTime(r.ts)} ${r.action} ${r.target ?? ""} [${r.status}]${r.detail ? ` ${r.detail}` : ""}`).join("\n");
 		}
 		case "tasks": {
 			const tasks = await store.listTasks(env.DB, 10);
@@ -383,4 +392,14 @@ async function mcpCommand(args: string, ctx: CommandContext): Promise<string> {
 	} catch (err) {
 		return `MCP (${cfg.name}) ما خدمش: ${err instanceof Error ? err.message.slice(0, 200) : "خطأ"}`;
 	}
+}
+
+/** Security status for /status: names only, never values. */
+export async function securityLine(env: BotEnv): Promise<string> {
+	const h = await configHealth(env.DB, env.MASTER_KEY);
+	const lines = [`الأمان: تشفير المفاتيح ${h.masterKey ? "مفعل" : "ماهوش مفعل (زيد MASTER_KEY: افتح /setup?masterkey=1)"}`];
+	if (h.masterKey) lines.push(`  مشفرين: ${h.encrypted}${h.plain.length ? ` | يتشفرو في الرسالة الجاية: ${h.plain.join(", ")}` : ""}`);
+	else if (h.plain.length) lines.push(`  محفوظين بلا تشفير: ${h.plain.join(", ")}`);
+	if (h.unreadable.length) lines.push(`  ما نقدرش نقراهم (MASTER_KEY تبدل؟): ${h.unreadable.join(", ")}`);
+	return lines.join("\n");
 }

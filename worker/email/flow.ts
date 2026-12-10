@@ -11,6 +11,7 @@ import { sendSmtp, SmtpError, type SmtpConnect } from "./smtp";
 import type { Button } from "../bot/telegram";
 import { allMcpServers, clientFor, findZapier } from "../tools/mcp";
 import { createFileLink } from "../db/actions";
+import { audit } from "../security/audit";
 
 export interface Reply {
 	text: string;
@@ -132,10 +133,12 @@ export async function handleOutboxButton(env: BotEnv, data: string, connect: Smt
 			await sendViaZapier(env, zapier, { to: row.to_addr, subject: row.subject, body: row.body, fileUrl }, fetchImpl);
 			await outbox.markSent(env.DB, id);
 			await addContacted(env.DB, [row.to_addr]);
+			await audit(env.DB, { actor: "owner", action: "email.send", target: row.to_addr, status: "ok", detail: `#${id} zapier${cv ? " +cv" : ""}` });
 			return `تبعث الإيميل #${id} إلى ${row.to_addr} عن طريق Zapier${cv ? ` مع ${cv.filename}` : " بلا CV"}. تلقاه في Sent تاع Gmail.`;
 		} catch (err) {
 			const msg = err instanceof Error ? err.message.slice(0, 200) : "خطأ";
 			await outbox.markFailed(env.DB, id, msg);
+			await audit(env.DB, { actor: "owner", action: "email.send", target: row.to_addr, status: "failed", detail: `#${id} ${msg}` });
 			return `ما تبعثش الإيميل #${id}: ${msg}\nتقدر تعاود من /outbox ${id}`;
 		}
 	}

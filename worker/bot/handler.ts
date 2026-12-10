@@ -15,6 +15,7 @@ import { tgCall } from "./telegram";
 import { loadMcpServers, allMcpServers, clientFor } from "../tools/mcp";
 import { runChatAgent, NoToolModelError } from "../agents/chat-agent";
 import { getAction, claimAction, finishAction, cancelAction } from "../db/actions";
+import { audit } from "../security/audit";
 
 export interface HandlerDeps {
 	smtpConnect?: SmtpConnect;
@@ -74,9 +75,10 @@ async function handleClaim(env: BotEnv, m: TgMessage, f: typeof fetch): Promise<
 	const claim = /^\/claim(?:@\w+)?\s+(\d{6})$/.exec(text);
 	if (claim && env.DB) {
 		await ensureSchema(env.DB);
-		const cfg = await readConfig(env.DB);
+		const cfg = await readConfig(env.DB, env.MASTER_KEY);
 		if (!cfg.ALLOWED_USER_ID && cfg.CLAIM_CODE && cfg.CLAIM_CODE === claim[1]) {
-			await setConfig(env.DB, { ALLOWED_USER_ID: String(m.from!.id), CLAIM_CODE: null });
+			await setConfig(env.DB, { ALLOWED_USER_ID: String(m.from!.id), CLAIM_CODE: null }, env.MASTER_KEY);
+			await audit(env.DB, { actor: "owner", action: "bot.claim", status: "ok" });
 			await sendText(token, m.chat.id, "تم. البوت ولا تاعك انت برك. ابعث /help باش تشوف الأوامر، ولا ابعثلي أي سؤال.", f);
 			return;
 		}
@@ -117,7 +119,8 @@ async function handleSetKey(env: BotEnv, msg: TgMessage, args: string, f: typeof
 		return;
 	}
 	if (value === "-" || value.toLowerCase() === "delete") {
-		await setConfig(env.DB, { [name]: null });
+		await setConfig(env.DB, { [name]: null }, env.MASTER_KEY);
+		await audit(env.DB, { actor: "owner", action: "config.delete", target: name, status: "ok" });
 		await sendText(token, msg.chat.id, `تنحى ${name}.`, f);
 		return;
 	}
@@ -125,7 +128,8 @@ async function handleSetKey(env: BotEnv, msg: TgMessage, args: string, f: typeof
 		await sendText(token, msg.chat.id, `اكتب المفتاح من بعد الاسم: /setkey ${rawName} ...`, f);
 		return;
 	}
-	await setConfig(env.DB, { [name]: value });
+	await setConfig(env.DB, { [name]: value }, env.MASTER_KEY);
+	await audit(env.DB, { actor: "owner", action: "config.set", target: name, status: "ok", detail: env.MASTER_KEY ? "encrypted" : "plain (no MASTER_KEY)" });
 	await sendText(token, msg.chat.id, `تحفظ ${name} (ومسحت رسالتك باش المفتاح ما يبقاش في الشات). شوف /status`, f);
 }
 
@@ -137,12 +141,13 @@ async function handleMcpEdit(env: BotEnv, msg: TgMessage, action: string, rest: 
 	} catch {
 		// best effort
 	}
-	const list = loadMcpServers((await readConfig(env.DB)).MCP_SERVERS_USER);
+	const list = loadMcpServers((await readConfig(env.DB, env.MASTER_KEY)).MCP_SERVERS_USER);
 	const [rawName, url, bearer] = rest.trim().split(/\s+/);
 	const name = (rawName ?? "").toLowerCase();
 	if (action === "del") {
 		const left = list.filter((s) => s.name !== name);
-		await setConfig(env.DB, { MCP_SERVERS_USER: left.length ? JSON.stringify(left) : null });
+		await setConfig(env.DB, { MCP_SERVERS_USER: left.length ? JSON.stringify(left) : null }, env.MASTER_KEY);
+		await audit(env.DB, { actor: "owner", action: "mcp.remove", target: name, status: "ok" });
 		await sendText(token, msg.chat.id, left.length < list.length ? `تنحى ${name}.` : `ما لقيتش ${name}.`, f);
 		return;
 	}
@@ -152,7 +157,8 @@ async function handleMcpEdit(env: BotEnv, msg: TgMessage, action: string, rest: 
 		return;
 	}
 	const next = [...list.filter((s) => s.name !== name), candidate];
-	await setConfig(env.DB, { MCP_SERVERS_USER: JSON.stringify(next) });
+	await setConfig(env.DB, { MCP_SERVERS_USER: JSON.stringify(next) }, env.MASTER_KEY);
+	await audit(env.DB, { actor: "owner", action: "mcp.add", target: name, status: "ok" });
 	await sendText(token, msg.chat.id, `تزاد ${name} (ومسحت رسالتك على خاطر الرابط فيه مفتاح). جرب: /mcp tools ${name}`, f);
 }
 
@@ -199,7 +205,11 @@ async function handleActionButton(env: BotEnv, data: string, f: typeof fetch): P
 	const id = Number(m[2]);
 	const row = await getAction(env.DB, id);
 	if (!row) return `ما لقيتش الطلب #${id}.`;
-	if (m[1] === "no") return (await cancelAction(env.DB, id)) ? `تلغى الطلب #${id}.` : `الطلب #${id} ماهوش يستنى.`;
+	if (m[1] === "no") {
+		const ok = await cancelAction(env.DB, id);
+		if (ok) await audit(env.DB, { actor: "owner", action: "action.cancel", target: `${row.server}/${row.tool}`, status: "ok", detail: `#${id}` });
+		return ok ? `تلغى الطلب #${id}.` : `الطلب #${id} ماهوش يستنى.`;
+	}
 	if (!(await claimAction(env.DB, id))) return `الطلب #${id} تنفذ ولا تلغى من قبل.`;
 	const cfg = allMcpServers(env).find((s) => s.name === row.server);
 	if (!cfg) {
@@ -211,11 +221,13 @@ async function handleActionButton(env: BotEnv, data: string, f: typeof fetch): P
 		await client.initialize();
 		const out = await client.callTool(row.tool, JSON.parse(row.args) as Record<string, unknown>);
 		await finishAction(env.DB, id, "done", out);
+		await audit(env.DB, { actor: "owner", action: "action.approve", target: `${row.server}/${row.tool}`, status: "ok", detail: `#${id}` });
 		await store.addMessage(env.DB, "assistant", `(نفذت الطلب #${id}: ${row.server}/${row.tool})`);
 		return `تم الطلب #${id}.\n${out.slice(0, 1500)}`;
 	} catch (err) {
 		const msg = err instanceof Error ? err.message.slice(0, 300) : "خطأ";
 		await finishAction(env.DB, id, "failed", msg);
+		await audit(env.DB, { actor: "owner", action: "action.approve", target: `${row.server}/${row.tool}`, status: "failed", detail: `#${id} ${msg}` });
 		return `ما تنفذش الطلب #${id}: ${msg}`;
 	}
 }

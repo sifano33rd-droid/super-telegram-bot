@@ -37,6 +37,8 @@ export interface BotEnv {
 	MCP_SERVERS_USER?: string;
 	/** Public origin of this Worker (set per request), used for short-lived CV links. */
 	PUBLIC_ORIGIN?: string;
+	/** Cloudflare Secret (32+ chars) used to encrypt keys stored in D1. */
+	MASTER_KEY?: string;
 	/** Phase 2: Cloudflare Workflow that runs multi-agent jobs (binding from wrangler.jsonc). */
 	AGENT_WORKFLOW?: AgentWorkflowBinding;
 }

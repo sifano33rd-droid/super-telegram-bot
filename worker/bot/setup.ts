@@ -83,7 +83,8 @@ export async function handleSetup(request: Request, env: BotEnv, f: typeof fetch
 	} catch (err) {
 		return page("مشكل في قاعدة البيانات", [esc(err instanceof Error ? err.message : "error"), "تأكد بلي الـ D1 مربوط (binding DB)."], 500);
 	}
-	const stored = await readConfig(env.DB);
+	if (url.searchParams.has("masterkey")) return masterKeyPage(Boolean(env.MASTER_KEY && env.MASTER_KEY.length >= 32));
+	const stored = await readConfig(env.DB, env.MASTER_KEY);
 	const configured = Boolean(env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_WEBHOOK_SECRET);
 
 	// Mode A: first install from the browser, nothing configured yet -> form (bot token only).
@@ -103,7 +104,7 @@ export async function handleSetup(request: Request, env: BotEnv, f: typeof fetch
 			CLAIM_CODE: env.ALLOWED_USER_ID || stored.ALLOWED_USER_ID ? null : code,
 			GEMINI_API_KEY: String(form?.get("gemini") ?? "").trim() || undefined,
 			GROQ_API_KEY: String(form?.get("groq") ?? "").trim() || undefined,
-		} as Record<string, string | null>);
+		} as Record<string, string | null>, env.MASTER_KEY);
 		const owned = Boolean(env.ALLOWED_USER_ID || stored.ALLOWED_USER_ID);
 		return page("تم الربط", [
 			`البوت @${esc(res.username)} مربوط.`,
@@ -120,10 +121,27 @@ export async function handleSetup(request: Request, env: BotEnv, f: typeof fetch
 	const res = await connectTelegram(url.origin, env.TELEGRAM_BOT_TOKEN!, env.TELEGRAM_WEBHOOK_SECRET!, f);
 	if (!res.ok) return page("ما تربطش", [esc(res.error)], 400);
 	const owned = Boolean(env.ALLOWED_USER_ID);
-	if (!owned && !stored.CLAIM_CODE) await setConfig(env.DB, { CLAIM_CODE: randomCode() });
-	const code = (await readConfig(env.DB)).CLAIM_CODE;
+	if (!owned && !stored.CLAIM_CODE) await setConfig(env.DB, { CLAIM_CODE: randomCode() }, env.MASTER_KEY);
+	const code = (await readConfig(env.DB, env.MASTER_KEY)).CLAIM_CODE;
 	return page("تم الربط", [
 		`البوت @${esc(res.username)} مربوط بـ ${esc(res.hook)}`,
 		owned ? "كلشي واجد. افتح البوت وابعث /status" : `آخر خطوة: ابعث للبوت <b>/claim ${esc(code ?? "")}</b>`,
+	]);
+}
+
+/** Shows a fresh random MASTER_KEY to copy into Cloudflare Secrets. It is generated for this page only and never stored. */
+function masterKeyPage(alreadySet: boolean): Response {
+	const bytes = new Uint8Array(32);
+	crypto.getRandomValues(bytes);
+	const key = btoa(String.fromCharCode(...bytes)).replace(/[+/=]/g, (c) => (c === "+" ? "-" : c === "/" ? "_" : ""));
+	return page("مفتاح التشفير MASTER_KEY", [
+		alreadySet ? "<b>MASTER_KEY راهو مركب. ما تبدلوش، وإلا المفاتيح المشفرة ما يتقراوش.</b>" : "",
+		"انسخ هذا المفتاح (اضغط عليه مطولا ثم نسخ):",
+		`<input readonly value="${key}" style="width:100%;padding:10px;font-size:15px" onclick="this.select()">`,
+		"1. افتح dash.cloudflare.com > Workers &amp; Pages > super-telegram-bot > Settings.",
+		"2. Variables and Secrets > Add.",
+		"3. Type: Secret. Variable name: MASTER_KEY. Value: الصق المفتاح. ثم Deploy.",
+		"من بعد ابعث للبوت /status وشوف سطر الأمان.",
+		"المفتاح هذا ما يتحفظ في حتى بلاصة. إذا عاودت فتحت الصفحة يطلع مفتاح جديد.",
 	]);
 }
