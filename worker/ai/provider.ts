@@ -66,6 +66,9 @@ export interface ChatOptions {
 }
 
 const DEFAULT_ORDER = "gemini,groq,custom,workers-ai";
+/** Tried in order; Cloudflare retires models, so keep several. Comma-separated in WORKERS_AI_MODEL. */
+export const DEFAULT_WORKERS_AI_MODELS =
+	"@cf/meta/llama-4-scout-17b-16e-instruct,@cf/mistralai/mistral-small-3.1-24b-instruct,@cf/qwen/qwen3-30b-a3b-fp8";
 
 /** Build the ordered provider list from env. Providers without a key are skipped. */
 export function buildProviders(env: ProviderEnv, hasWorkersAi: boolean): ProviderConfig[] {
@@ -103,7 +106,7 @@ export function buildProviders(env: ProviderEnv, hasWorkersAi: boolean): Provide
 			list.push({
 				name: "workers-ai",
 				kind: "workers-ai",
-				model: env.WORKERS_AI_MODEL || "@cf/meta/llama-3.1-8b-instruct",
+				model: env.WORKERS_AI_MODEL || DEFAULT_WORKERS_AI_MODELS,
 			});
 		}
 	}
@@ -150,12 +153,31 @@ async function callOpenAiCompatible(
 	}
 }
 
+/** Extract text from the different Workers AI response shapes. */
+export function workersAiText(out: unknown): string {
+	const o = out as { response?: unknown; choices?: Array<{ message?: { content?: string } }>; result?: { response?: string } };
+	let text = "";
+	if (typeof o?.response === "string") text = o.response;
+	else if (o?.choices?.[0]?.message?.content) text = o.choices[0].message.content;
+	else if (typeof o?.result?.response === "string") text = o.result.response;
+	else if (o?.response && typeof o.response === "object") text = JSON.stringify(o.response);
+	return text.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+}
+
 async function callWorkersAi(p: ProviderConfig, messages: ChatMessage[], opts: ChatOptions): Promise<string> {
 	if (!opts.ai) throw new Error("Workers AI binding missing");
-	const out = (await opts.ai.run(p.model, { messages, max_tokens: opts.maxTokens ?? 1500 })) as {
-		response?: string;
-	};
-	return (out?.response ?? "").trim();
+	const models = (p.model ?? "").split(",").map((m) => m.trim()).filter(Boolean);
+	let lastErr: unknown = null;
+	for (const model of models) {
+		try {
+			const text = workersAiText(await opts.ai.run(model, { messages, max_tokens: opts.maxTokens ?? 1500 }));
+			if (text) return text;
+		} catch (err) {
+			lastErr = err; // retired or overloaded model: try the next one
+		}
+	}
+	if (lastErr) throw lastErr;
+	return "";
 }
 
 export async function chatWithFallback(

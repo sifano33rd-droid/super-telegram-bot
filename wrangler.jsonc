@@ -78,7 +78,7 @@
 		"AI_PROVIDER_ORDER": "gemini,groq,custom,workers-ai",
 		"GEMINI_MODEL": "gemini-2.5-flash",
 		"GROQ_MODEL": "llama-3.3-70b-versatile",
-		"WORKERS_AI_MODEL": "@cf/meta/llama-3.1-8b-instruct",
+		"WORKERS_AI_MODEL": "@cf/meta/llama-4-scout-17b-16e-instruct,@cf/mistralai/mistral-small-3.1-24b-instruct,@cf/qwen/qwen3-30b-a3b-fp8",
 		"RATE_LIMIT_PER_MINUTE": "20",
 		/** Phase 3 web research. Add ",duckduckgo" for a keyless best-effort fallback. */
 		"SEARCH_PROVIDER_ORDER": "tavily,gemini,brave",

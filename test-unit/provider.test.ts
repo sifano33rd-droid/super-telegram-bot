@@ -40,4 +40,20 @@ describe("AI provider fallback", () => {
 			expect(JSON.stringify((e as AllProvidersFailedError).attempts)).not.toContain("SUPERSECRETKEY");
 		}
 	});
+
+	it("Workers AI skips a retired model and tries the next one", async () => {
+		const { chatWithFallback, workersAiText } = await import("../worker/ai/provider");
+		const tried: string[] = [];
+		const ai = {
+			run: async (model: string) => {
+				tried.push(model);
+				if (model === "@cf/old") throw new Error("5028: model was deprecated");
+				return { choices: [{ message: { content: "<think>x</think>salam" } }] };
+			},
+		};
+		const res = await chatWithFallback([{ name: "workers-ai", kind: "workers-ai", model: "@cf/old, @cf/new" }], [{ role: "user", content: "hi" }], { ai });
+		expect(res.text).toBe("salam");
+		expect(tried).toEqual(["@cf/old", "@cf/new"]);
+		expect(workersAiText({ response: " ok " })).toBe("ok");
+	});
 });
