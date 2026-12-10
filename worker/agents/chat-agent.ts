@@ -5,8 +5,9 @@
  */
 import type { BotEnv } from "../bot/env";
 import type { Button } from "../bot/telegram";
-import { buildProviders } from "../ai/provider";
-import { chatWithTools, toolCapable, type ToolMessage, type ToolSpec, type ToolCall } from "../ai/tool-chat";
+import { AllProvidersFailedError } from "../ai/provider";
+import { chatWithTools, type ToolMessage, type ToolSpec, type ToolCall } from "../ai/tool-chat";
+import { routeProviders, recordOutcomes, classifyTier } from "../ai/router";
 import * as store from "../db/store";
 import { listContacted } from "../db/contacted";
 import { createOutbox } from "../db/outbox";
@@ -278,7 +279,7 @@ export async function runChatAgent(
 	text: string,
 	opts: { fetchImpl?: typeof fetch; budgetMs?: number; maxSteps?: number; maxSubrequests?: number; chatId?: number; agent?: SpecialistId } = {},
 ): Promise<ChatReply> {
-	const providers = toolCapable(buildProviders(env, Boolean(env.AI)));
+	const providers = await routeProviders(env, classifyTier(text), { toolsOnly: true });
 	if (!providers.length) throw new NoToolModelError("no tool-capable provider");
 	const started = Date.now();
 	const budget = opts.budgetMs ?? 24000;
@@ -309,8 +310,13 @@ export async function runChatAgent(
 		const res = await chatWithTools(providers, messages, lastChance ? [] : tools, {
 			fetchImpl: f,
 			timeoutMs: Math.min(15000, remaining - 1000),
+			retryWithinMs: remaining - 4000,
+		}).catch(async (err) => {
+			if (err instanceof AllProvidersFailedError) await recordOutcomes(env.DB, err.attempts);
+			throw err;
 		});
 		await store.logProviderAttempts(env.DB, res.attempts);
+		await recordOutcomes(env.DB, res.attempts);
 		provider = res.provider;
 		if (!res.toolCalls.length) {
 			const qa = verifyAnswer(res.content, st.seen);

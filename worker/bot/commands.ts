@@ -1,5 +1,7 @@
 /** Telegram command handlers. Replies are plain text; Arabic by default with English where useful. */
 import { AGENTS, COMMAND_TO_AGENT } from "../agents/registry";
+import { providerStates, dailyCap, orderForTier } from "../ai/router";
+import { sentToday as outboxSentToday } from "../db/outbox";
 import { SPECIALISTS } from "../agents/specialists";
 import { configHealth } from "../db/config";
 import { recentAudit } from "../security/audit";
@@ -42,6 +44,8 @@ export const HELP_TEXT = [
 	"/memory - الذاكرة | /memory add <نص> | /memory del <رقم>",
 	"/status - حالة النظام والأمان",
 	"/audit - آخر العمليات الخارجية (بلا مفاتيح)",
+	"/models - الموديلات المجانية، الترتيب، والحالة",
+	"/usage - الاستعمال تاع اليوم",
 	"/help - المساعدة",
 	"",
 	"أي رسالة بلا أمر يجاوب عليها المشرف (Supervisor).",
@@ -113,6 +117,44 @@ export async function handleCommand(cmd: string, args: string, ctx: CommandConte
 				`البحث في الأنترنت: ${env.WEB_RESEARCH === "off" ? "مطفي" : searchProviders(env).join(" > ") || "ما كاين حتى مزود. زيد TAVILY_API_KEY ولا GEMINI_API_KEY"}`,
 				"قاعدة البيانات: تخدم",
 				await securityLine(env),
+			].join("\n");
+		}
+		case "models": {
+			const states = await providerStates(env.DB);
+			const usage = new Map((await store.providerUsageToday(env.DB)).map((u) => [u.provider, u]));
+			const all = buildProviders(env, Boolean(env.AI));
+			if (!all.length) return "ما كاين حتى موديل. زيد مفتاح Gemini ولا Groq بـ /setkey.";
+			const cap = dailyCap(env);
+			const lines = all.map((p) => {
+				const st = states.get(p.name);
+				const u = usage.get(p.name);
+				const cooling = st && st.cooldown_until > Date.now() ? `يرتاح ${Math.ceil((st.cooldown_until - Date.now()) / 1000)} ثانية (آخر خطأ ${st.last_error ?? "-"})` : "جاهز";
+				const used = (u?.ok ?? 0) + (u?.failed ?? 0);
+				return `${p.name}: ${p.model.split(",")[0]}\n  ${cooling} | اليوم ${used}${p.name === "workers-ai" ? "" : `/${cap}`} (نجح ${u?.ok ?? 0})`;
+			});
+			const order = (t: "light" | "heavy") => orderForTier(all, t, Boolean(env.AI_PROVIDER_ORDER)).map((p) => p.name).join(" > ");
+			return [
+				"الموديلات (كلهم بمفاتيح مجانية، والحدود تاعهم تتبدل من عند الشركات):",
+				...lines,
+				"",
+				`رسائل قصيرة: ${order("light")}`,
+				`طلبات ثقيلة (بحث، خطة، كود): ${order("heavy")}`,
+				"كي موديل يعطي خطأ (حد، مفتاح غالط، عطب)، يرتاح شوية والبوت يستعمل اللي من بعدو.",
+			].join("\n");
+		}
+		case "usage": {
+			const usage = await store.providerUsageToday(env.DB);
+			const counts = await store.taskCounts(env.DB);
+			const jc = await jobs.jobCounts(env.DB);
+			const sentToday = await outboxSentToday(env.DB);
+			const ai = usage.reduce((n, u) => n + u.ok + u.failed, 0);
+			return [
+				`استعمال اليوم (${new Date().toISOString().slice(0, 10)} UTC):`,
+				`طلبات AI: ${ai} (${usage.map((u) => `${u.provider} ${u.ok + u.failed}`).join("، ") || "والو"})`,
+				`إيميلات تبعثو: ${sentToday}/${env.EMAIL_DAILY_LIMIT || 20}`,
+				`المهام: done ${counts.done ?? 0}, failed ${counts.failed ?? 0} | المهام الكبيرة: ${Object.entries(jc).map(([k, v]) => `${k} ${v}`).join(", ") || "والو"}`,
+				"حدود Cloudflare المجانية: 100,000 طلب في النهار، 3,000 خطوة Workflow في النهار، 40 اتصال خارجي في كل رسالة (البوت يوقف قبل الحد).",
+				"ما كاين حتى خدمة مدفوعة مفعلة.",
 			].join("\n");
 		}
 		case "audit": {

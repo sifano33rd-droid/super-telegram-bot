@@ -1,5 +1,6 @@
 /** Runs one agent: builds the prompt (instructions + memory + history), calls the AI with fallback, records state. */
 import { AGENTS, type AgentId } from "../agents/registry";
+import { routeProviders, recordOutcomes } from "../ai/router";
 import { buildProviders, chatWithFallback, AllProvidersFailedError, type ChatMessage } from "../ai/provider";
 import type { BotEnv } from "./env";
 import * as store from "../db/store";
@@ -60,7 +61,7 @@ export async function callModel(
 	user: string,
 	opts: { maxTokens?: number; temperature?: number; fetchImpl?: typeof fetch } = {},
 ): Promise<AgentRunResult> {
-	const providers = buildProviders(env, Boolean(env.AI));
+	const providers = await routeProviders(env, "heavy");
 	if (!providers.length) {
 		throw new AllProvidersFailedError([{ provider: "none", ok: false, error: "no AI provider configured" }]);
 	}
@@ -79,6 +80,7 @@ export async function callModel(
 			},
 		);
 		await store.logProviderAttempts(env.DB, res.attempts);
+		await recordOutcomes(env.DB, res.attempts);
 		return { text: res.text, provider: res.provider };
 	} catch (err) {
 		if (err instanceof AllProvidersFailedError) await store.logProviderAttempts(env.DB, err.attempts);

@@ -37,12 +37,17 @@ export async function chatWithTools(
 	providers: ProviderConfig[],
 	messages: ToolMessage[],
 	tools: ToolSpec[],
-	opts: { fetchImpl?: typeof fetch; timeoutMs: number; maxTokens?: number },
+	opts: { fetchImpl?: typeof fetch; timeoutMs: number; maxTokens?: number; retryWithinMs?: number },
 ): Promise<ToolChatResult> {
 	const f = opts.fetchImpl ?? fetch;
 	const attempts: Attempt[] = [];
 	const secrets = providers.map((p) => p.apiKey);
-	for (const p of toolCapable(providers)) {
+	const deadline = Date.now() + (opts.retryWithinMs ?? 0);
+	const queue = toolCapable(providers).map((p) => ({ p, tries: 0 }));
+	while (queue.length) {
+		const item = queue.shift()!;
+		const p = item.p;
+		item.tries++;
 		const c = new AbortController();
 		const timer = setTimeout(() => c.abort(), opts.timeoutMs);
 		try {
@@ -60,6 +65,14 @@ export async function chatWithTools(
 			});
 			if (!res.ok) {
 				attempts.push({ provider: p.name, ok: false, status: res.status });
+				// Exponential backoff, at most one retry per provider, only if there is time left.
+				if ((res.status === 429 || res.status === 503) && item.tries < 2) {
+					const wait = Math.min(1000 * 2 ** (item.tries - 1), 3000);
+					if (Date.now() + wait + opts.timeoutMs < deadline) {
+						await new Promise((r) => setTimeout(r, wait));
+						queue.unshift(item);
+					}
+				}
 				continue;
 			}
 			const data = (await res.json()) as { choices?: Array<{ message?: { content?: string | null; tool_calls?: ToolCall[] } }> };

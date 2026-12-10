@@ -30,6 +30,10 @@ export const MIGRATIONS: Array<{ name: string; sql: string }> = [
 	{
 		"name": "0007_audit.sql",
 		"sql": "-- Phase 9: audit log of external actions and security events (values redacted, never secrets)\nCREATE TABLE IF NOT EXISTS audit_log (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  ts INTEGER NOT NULL,\n  actor TEXT NOT NULL,\n  action TEXT NOT NULL,\n  target TEXT,\n  status TEXT NOT NULL,\n  detail TEXT\n);\nCREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log (ts);\n"
+	},
+	{
+		"name": "0008_provider_state.sql",
+		"sql": "-- Model router: per-provider cool-down after quota / auth / server errors\nCREATE TABLE IF NOT EXISTS provider_state (\n  provider TEXT PRIMARY KEY,\n  cooldown_until INTEGER NOT NULL DEFAULT 0,\n  strikes INTEGER NOT NULL DEFAULT 0,\n  last_error TEXT,\n  updated_at INTEGER NOT NULL\n);\n"
 	}
 ];
 

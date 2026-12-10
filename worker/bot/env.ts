@@ -11,6 +11,8 @@ export interface BotEnv {
 	OPENAI_COMPAT_API_KEY?: string;
 	OPENAI_COMPAT_MODEL?: string;
 	AI_PROVIDER_ORDER?: string;
+	/** Max calls per provider per day before the router skips it (default 400). Workers AI is never capped here. */
+	AI_DAILY_CAP?: string;
 	GEMINI_MODEL?: string;
 	GROQ_MODEL?: string;
 	WORKERS_AI_MODEL?: string;
