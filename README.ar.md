@@ -4,24 +4,15 @@
 
 > الواجهة التجريبية القديمة (صفحة Workflows) باقية كما هي ولم تُحذف.
 
-## التثبيت السريع (4 خطوات، من التيليفون)
+## التثبيت السريع (من التيليفون، بلا لوحة Cloudflare)
 
-> قاعدة البيانات تتصنع وحدها، والجداول تتصنع وحدها، والـ webhook يتربط بزر واحد.
+1. افتح رابط الـ Worker وزيد في اللخر `/setup` (مثلا `https://super-telegram-bot.XXXX.workers.dev/setup`).
+2. الصق توكن البوت (من @BotFather) واضغط "احفظ واربط". مفاتيح Gemini و Groq اختيارية.
+3. الصفحة تعطيك كود. ابعثو للبوت: `/claim 123456`. من بعد البوت تاعك انت برك.
 
-1. *Cloudflare:* dash.cloudflare.com > Workers & Pages > Create > Import a repository > Connect GitHub > اختار `super-telegram-bot`.
-   - Build command: `npm run build`
-   - Deploy command: `npx wrangler deploy`
-   - اضغط Deploy واستنى حتى يكمل. انسخ الرابط تاع الـ Worker (ينتهي بـ `.workers.dev`).
-2. *الأسرار:* في الـ Worker > Settings > Variables and Secrets > Add > النوع Secret:
-   - `TELEGRAM_BOT_TOKEN` : من @BotFather
-   - `TELEGRAM_WEBHOOK_SECRET` : كلمة تخترعها (حروف إنجليزية وأرقام فقط، 20 حرف ولا أكثر)
-   - `GEMINI_API_KEY` و/ولا `GROQ_API_KEY` : مفاتيح مجانية
-   - اختياري: `TAVILY_API_KEY` (بحث)، `GMAIL_ADDRESS` و `GMAIL_APP_PASSWORD` (بعث الإيميلات)
-3. *الربط:* افتح في المتصفح: `https://رابط-الـWorker/setup?key=الكلمة-اللي-اخترعتها`
-   لازم تبانلك صفحة "تم الربط".
-4. *رقمك:* ابعث أي رسالة للبوت، يردلك برقمك. زيدو Secret باسم `ALLOWED_USER_ID`. من بعد البوت يخدم معاك انت برك. ابعث `/status`.
-
-الخطوات المفصلة تحت (نفس الشي بتفاصيل أكثر).
+- قاعدة البيانات والجداول يتصنعو وحدهم.
+- بلا مفاتيح، البوت يخدم بالذكاء المجاني تاع Cloudflare. تقدر تزيد مفاتيح من بعد في Telegram: `/setkey gemini المفتاح` (الرسالة تتمسح وحدها).
+- إذا حطيت نفس الاسم كـ Secret في Cloudflare، الـ Secret هو اللي يتستعمل.
 
 ## واش كاين في المرحلة 1
 - استقبال رسائل Telegram عبر webhook محمي بـ secret token.

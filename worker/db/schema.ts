@@ -18,6 +18,10 @@ export const MIGRATIONS: Array<{ name: string; sql: string }> = [
 	{
 		"name": "0004_phase4.sql",
 		"sql": "-- Phase 4: email outbox (send only after approval) and saved CVs\nCREATE TABLE IF NOT EXISTS outbox (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  to_addr TEXT NOT NULL,\n  subject TEXT NOT NULL,\n  body TEXT NOT NULL,\n  lang TEXT NOT NULL DEFAULT 'en',\n  status TEXT NOT NULL CHECK (status IN ('pending','sending','sent','failed','cancelled')),\n  with_cv INTEGER NOT NULL DEFAULT 0,\n  request TEXT,\n  error TEXT,\n  created_at INTEGER NOT NULL,\n  updated_at INTEGER NOT NULL,\n  sent_at INTEGER\n);\nCREATE INDEX IF NOT EXISTS idx_outbox_status ON outbox(status);\nCREATE INDEX IF NOT EXISTS idx_outbox_to ON outbox(to_addr);\n\n-- CV files sent to the bot as PDF with the caption /cv en (or fr, de, it). Stored as base64 (max ~1.4 MB file).\nCREATE TABLE IF NOT EXISTS cvs (\n  lang TEXT PRIMARY KEY,\n  filename TEXT NOT NULL,\n  mime TEXT NOT NULL,\n  size INTEGER NOT NULL,\n  data TEXT NOT NULL,\n  updated_at INTEGER NOT NULL\n);\n"
+	},
+	{
+		"name": "0005_config.sql",
+		"sql": "-- Settings saved from the /setup page or /setkey (used when the same name is not set as a Cloudflare Secret)\nCREATE TABLE IF NOT EXISTS config (\n  key TEXT PRIMARY KEY,\n  value TEXT NOT NULL,\n  updated_at INTEGER NOT NULL\n);\n"
 	}
 ];
 

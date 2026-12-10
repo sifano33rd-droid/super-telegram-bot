@@ -5,6 +5,7 @@
 import type { BotEnv } from "./env";
 import { timingSafeEqual } from "./util";
 import { ensureSchema } from "../db/schema";
+import { randomCode, randomSecret, readConfig, setConfig } from "../db/config";
 
 const COMMANDS = [
 	["start", "بداية"],
@@ -36,41 +37,93 @@ function page(title: string, lines: string[], status = 200): Response {
 
 const esc = (s: string) => s.replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" })[c]!);
 
-export async function handleSetup(request: Request, env: BotEnv, f: typeof fetch = fetch): Promise<Response> {
-	const missing = ["TELEGRAM_BOT_TOKEN", "TELEGRAM_WEBHOOK_SECRET"].filter((k) => !env[k as keyof BotEnv]);
-	if (missing.length) return page("ناقصين أسرار", [`زيد في Cloudflare (Settings > Variables and Secrets) كـ Secret: ${missing.join(" و ")}`], 503);
-	const url = new URL(request.url);
-	if (!timingSafeEqual(url.searchParams.get("key") ?? "", env.TELEGRAM_WEBHOOK_SECRET!)) {
-		return page("ممنوع", ["الرابط لازم يكون: /setup?key= ومن بعد نفس الكلمة اللي حطيتها في TELEGRAM_WEBHOOK_SECRET"], 401);
-	}
-	const lines: string[] = [];
-	try {
-		await ensureSchema(env.DB);
-		lines.push("قاعدة البيانات: جاهزة.");
-	} catch (err) {
-		return page("مشكل في قاعدة البيانات", [esc(err instanceof Error ? err.message : "error"), "تأكد بلي الـ D1 مربوط (binding DB)."], 500);
-	}
-	const api = `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}`;
+async function connectTelegram(
+	origin: string,
+	token: string,
+	secret: string,
+	f: typeof fetch,
+): Promise<{ ok: true; username: string; hook: string } | { ok: false; error: string }> {
+	const api = `https://api.telegram.org/bot${token}`;
 	const call = async (method: string, body: unknown) => {
 		const r = await f(`${api}/${method}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 		return (await r.json().catch(() => ({ ok: false, description: `HTTP ${r.status}` }))) as { ok: boolean; description?: string; result?: { username?: string } };
 	};
 	const me = await call("getMe", {});
-	if (!me.ok) return page("التوكن غالط", ["TELEGRAM_BOT_TOKEN ماهوش صحيح. خوذ التوكن من @BotFather (/mybots > البوت > API Token)."], 400);
-	const hook = `${url.origin}/telegram/webhook`;
-	const set = await call("setWebhook", {
-		url: hook,
-		secret_token: env.TELEGRAM_WEBHOOK_SECRET,
-		drop_pending_updates: true,
-		allowed_updates: ["message", "callback_query"],
-	});
-	if (!set.ok) return page("ما تربطش", [esc(set.description ?? "setWebhook failed"), "تأكد بلي TELEGRAM_WEBHOOK_SECRET فيه غير حروف وأرقام و _ و -."], 400);
+	if (!me.ok) return { ok: false, error: "التوكن غالط. خوذو من @BotFather: /mybots > البوت > API Token" };
+	const hook = `${origin}/telegram/webhook`;
+	const set = await call("setWebhook", { url: hook, secret_token: secret, drop_pending_updates: true, allowed_updates: ["message", "callback_query"] });
+	if (!set.ok) return { ok: false, error: set.description ?? "setWebhook failed" };
 	await call("setMyCommands", { commands: COMMANDS.map(([command, description]) => ({ command, description })) });
-	lines.push(`Telegram: البوت @${esc(me.result?.username ?? "")} مربوط بـ ${esc(hook)}`);
-	lines.push(
-		env.ALLOWED_USER_ID
-			? "كلشي واجد. افتح البوت وابعث /status"
-			: "باقي خطوة وحدة: ابعث أي رسالة للبوت، يردلك برقمك. حطو في Cloudflare كـ Secret باسم ALLOWED_USER_ID.",
+	return { ok: true, username: me.result?.username ?? "", hook };
+}
+
+const FORM = (msg = "") => `${msg ? `<p style="color:#b00">${msg}</p>` : ""}
+<form method="post" action="/setup">
+<p><b>توكن البوت</b> (من @BotFather: /mybots > البوت > API Token)</p>
+<input name="token" required autocomplete="off" style="width:100%;padding:10px;font-size:16px" placeholder="123456789:AA...">
+<p><b>مفتاح Gemini</b> (اختياري، من aistudio.google.com)</p>
+<input name="gemini" autocomplete="off" style="width:100%;padding:10px;font-size:16px">
+<p><b>مفتاح Groq</b> (اختياري، من console.groq.com)</p>
+<input name="groq" autocomplete="off" style="width:100%;padding:10px;font-size:16px">
+<p><button type="submit" style="padding:12px 24px;font-size:18px">احفظ واربط</button></p>
+</form><p>بلا مفاتيح Gemini ولا Groq البوت يخدم بالذكاء المجاني تاع Cloudflare (أضعف شوية). تقدر تزيدهم من بعد في Telegram بـ /setkey.</p>`;
+
+function formPage(msg = "", status = 200): Response {
+	return new Response(
+		`<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>تثبيت البوت</title>
+<body style="font-family:sans-serif;max-width:640px;margin:24px auto;padding:0 16px;line-height:1.7"><h2>تثبيت البوت</h2>${FORM(msg)}</body></html>`,
+		{ status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } },
 	);
-	return page("تم الربط", lines);
+}
+
+export async function handleSetup(request: Request, env: BotEnv, f: typeof fetch = fetch): Promise<Response> {
+	const url = new URL(request.url);
+	try {
+		await ensureSchema(env.DB);
+	} catch (err) {
+		return page("مشكل في قاعدة البيانات", [esc(err instanceof Error ? err.message : "error"), "تأكد بلي الـ D1 مربوط (binding DB)."], 500);
+	}
+	const stored = await readConfig(env.DB);
+	const configured = Boolean(env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_WEBHOOK_SECRET);
+
+	// Mode A: first install from the browser, nothing configured yet -> form (bot token only).
+	if (!configured) {
+		if (request.method === "GET") return formPage();
+		if (request.method !== "POST") return formPage("", 405);
+		const form = await request.formData().catch(() => null);
+		const token = String(form?.get("token") ?? "").trim();
+		if (!/^\d{5,}:[\w-]{20,}$/.test(token)) return formPage("التوكن ماهوش صحيح. لازم يكون كيما 123456789:AA...", 400);
+		const secret = stored.TELEGRAM_WEBHOOK_SECRET || randomSecret();
+		const res = await connectTelegram(url.origin, token, secret, f);
+		if (!res.ok) return formPage(esc(res.error), 400);
+		const code = randomCode();
+		await setConfig(env.DB, {
+			TELEGRAM_BOT_TOKEN: token,
+			TELEGRAM_WEBHOOK_SECRET: secret,
+			CLAIM_CODE: env.ALLOWED_USER_ID || stored.ALLOWED_USER_ID ? null : code,
+			GEMINI_API_KEY: String(form?.get("gemini") ?? "").trim() || undefined,
+			GROQ_API_KEY: String(form?.get("groq") ?? "").trim() || undefined,
+		} as Record<string, string | null>);
+		const owned = Boolean(env.ALLOWED_USER_ID || stored.ALLOWED_USER_ID);
+		return page("تم الربط", [
+			`البوت @${esc(res.username)} مربوط.`,
+			owned ? "افتح البوت وابعث /status" : `آخر خطوة: افتح البوت @${esc(res.username)} في Telegram وابعثلو هذا بالضبط:`,
+			owned ? "" : `<b style="font-size:28px">/claim ${code}</b>`,
+			owned ? "" : "من بعد البوت يخدم معاك انت برك.",
+		]);
+	}
+
+	// Mode B: Secrets already set in Cloudflare -> needs ?key=<TELEGRAM_WEBHOOK_SECRET>.
+	if (!timingSafeEqual(url.searchParams.get("key") ?? "", env.TELEGRAM_WEBHOOK_SECRET!)) {
+		return page("البوت مثبت", ["البوت مثبت من قبل. باش تبدل المفاتيح استعمل /setkey في Telegram."], 200);
+	}
+	const res = await connectTelegram(url.origin, env.TELEGRAM_BOT_TOKEN!, env.TELEGRAM_WEBHOOK_SECRET!, f);
+	if (!res.ok) return page("ما تربطش", [esc(res.error)], 400);
+	const owned = Boolean(env.ALLOWED_USER_ID);
+	if (!owned && !stored.CLAIM_CODE) await setConfig(env.DB, { CLAIM_CODE: randomCode() });
+	const code = (await readConfig(env.DB)).CLAIM_CODE;
+	return page("تم الربط", [
+		`البوت @${esc(res.username)} مربوط بـ ${esc(res.hook)}`,
+		owned ? "كلشي واجد. افتح البوت وابعث /status" : `آخر خطوة: ابعث للبوت <b>/claim ${esc(code ?? "")}</b>`,
+	]);
 }

@@ -34,6 +34,7 @@ export const HELP_TEXT = [
 	"/cv - الـ CV المحفوظ (ابعث PDF مع /cv en ولا /cv fr)",
 	"/mcp - أدوات خارجية | /mcp tools <اسم> | /mcp call <اسم> <أداة> {json}",
 	"ابعث رسالة صوتية: نسمعها ونجاوب. ابعث صورة (مع سؤال ولا بلا): نقراها.",
+	"/setkey <اسم> <مفتاح> - زيد مفتاح (gemini، groq، tavily، gmail، gmailpass). الرسالة تتمسح وحدها",
 	"/tasks - آخر المهام",
 	"/memory - الذاكرة | /memory add <نص> | /memory del <رقم>",
 	"/status - حالة النظام",

@@ -10,6 +10,8 @@ import { MAX_CV_BYTES, saveCv } from "../db/outbox";
 import { handleOutboxButton } from "../email/flow";
 import type { SmtpConnect } from "../email/smtp";
 import { ensureSchema } from "../db/schema";
+import { readConfig, setConfig, USER_SETTABLE, type ConfigKey } from "../db/config";
+import { tgCall } from "./telegram";
 
 export interface HandlerDeps {
 	smtpConnect?: SmtpConnect;
@@ -39,18 +41,10 @@ export async function handleTelegramWebhook(
 	}
 	if (typeof update.update_id !== "number") return new Response("ok");
 	if (!env.ALLOWED_USER_ID) {
-		// Setup mode: only tell the sender their numeric ID. Nothing else is processed.
+		// Setup mode: "/claim <code>" from the setup page makes the sender the owner.
+		// Anyone else only gets their own numeric ID. Nothing else is processed.
 		const m = update.message;
-		if (m?.from?.id && m.chat?.id) {
-			ctx.waitUntil(
-				sendText(
-					env.TELEGRAM_BOT_TOKEN,
-					m.chat.id,
-					`رقمك في Telegram هو: ${m.from.id}\nحطو في Cloudflare كـ Secret باسم ALLOWED_USER_ID، ومن بعد البوت يخدم معاك انت برك.`,
-					fetchImpl ?? fetch,
-				).catch(() => undefined),
-			);
-		}
+		if (m?.from?.id && m.chat?.id) ctx.waitUntil(handleClaim(env, m, fetchImpl ?? fetch).catch(() => undefined));
 		return new Response("ok");
 	}
 	const allowed = String(env.ALLOWED_USER_ID).trim();
@@ -69,6 +63,67 @@ export async function handleTelegramWebhook(
 	// Answer Telegram fast; do the work in the background.
 	ctx.waitUntil(processMessage(env, update, fetchImpl));
 	return new Response("ok");
+}
+
+async function handleClaim(env: BotEnv, m: TgMessage, f: typeof fetch): Promise<void> {
+	const token = env.TELEGRAM_BOT_TOKEN!;
+	const text = (m.text ?? "").trim();
+	const claim = /^\/claim(?:@\w+)?\s+(\d{6})$/.exec(text);
+	if (claim && env.DB) {
+		await ensureSchema(env.DB);
+		const cfg = await readConfig(env.DB);
+		if (!cfg.ALLOWED_USER_ID && cfg.CLAIM_CODE && cfg.CLAIM_CODE === claim[1]) {
+			await setConfig(env.DB, { ALLOWED_USER_ID: String(m.from!.id), CLAIM_CODE: null });
+			await sendText(token, m.chat.id, "تم. البوت ولا تاعك انت برك. ابعث /help باش تشوف الأوامر، ولا ابعثلي أي سؤال.", f);
+			return;
+		}
+		await sendText(token, m.chat.id, "الكود غالط ولا تستعمل من قبل.", f);
+		return;
+	}
+	await sendText(
+		token,
+		m.chat.id,
+		`رقمك في Telegram هو: ${m.from!.id}\nإذا انت صاحب البوت: ابعث /claim والكود اللي بان في صفحة التثبيت.`,
+		f,
+	);
+}
+
+const SETKEY_ALIASES: Record<string, ConfigKey> = {
+	gemini: "GEMINI_API_KEY",
+	groq: "GROQ_API_KEY",
+	tavily: "TAVILY_API_KEY",
+	brave: "BRAVE_API_KEY",
+	gmail: "GMAIL_ADDRESS",
+	gmailpass: "GMAIL_APP_PASSWORD",
+	gmail_password: "GMAIL_APP_PASSWORD",
+};
+
+/** "/setkey gemini AIza..." saves a key in D1 and deletes the message so the key does not stay in the chat. */
+async function handleSetKey(env: BotEnv, msg: TgMessage, args: string, f: typeof fetch): Promise<void> {
+	const token = env.TELEGRAM_BOT_TOKEN!;
+	const [rawName, ...rest] = args.trim().split(/\s+/);
+	const value = rest.join(" ").trim();
+	const name = (SETKEY_ALIASES[(rawName ?? "").toLowerCase()] ?? (rawName ?? "").toUpperCase()) as ConfigKey;
+	try {
+		await tgCall(token, "deleteMessage", { chat_id: msg.chat.id, message_id: msg.message_id }, f);
+	} catch {
+		// best effort
+	}
+	if (!rawName || !USER_SETTABLE.includes(name)) {
+		await sendText(token, msg.chat.id, "استعمل: /setkey gemini المفتاح\nالأسامي: gemini، groq، tavily، brave، gmail، gmailpass", f);
+		return;
+	}
+	if (value === "-" || value.toLowerCase() === "delete") {
+		await setConfig(env.DB, { [name]: null });
+		await sendText(token, msg.chat.id, `تنحى ${name}.`, f);
+		return;
+	}
+	if (!value) {
+		await sendText(token, msg.chat.id, `اكتب المفتاح من بعد الاسم: /setkey ${rawName} ...`, f);
+		return;
+	}
+	await setConfig(env.DB, { [name]: value });
+	await sendText(token, msg.chat.id, `تحفظ ${name} (ومسحت رسالتك باش المفتاح ما يبقاش في الشات). شوف /status`, f);
 }
 
 async function sendReply(token: string, chatId: number, reply: CommandReply, f: typeof fetch): Promise<void> {
@@ -118,6 +173,8 @@ export async function processMessage(env: BotEnv, update: TgUpdate, fetchImpl?: 
 			await sendText(token, chatId, "نفهم النص، الرسائل الصوتية، الصور، وملف PDF للـ CV (مع /cv en).", f);
 			return;
 		}
+		const sk = /^\/setkey(?:@\w+)?(?:\s+([\s\S]*))?$/i.exec(text);
+		if (sk) return await handleSetKey(env, msg, sk[1] ?? "", f);
 		await respondToText(env, chatId, update.update_id, text, f);
 		if (update.update_id % 50 === 0) await store.pruneOld(env.DB);
 	} catch (err) {
