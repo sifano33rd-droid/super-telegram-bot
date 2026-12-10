@@ -14,12 +14,19 @@ import { preview } from "../email/flow";
 import { createAction } from "../db/actions";
 import { webSearch, fetchPage } from "../tools/web";
 import { allMcpServers, clientFor, isReadOnlyTool, maskUrl } from "../tools/mcp";
-import { audit, SubrequestBudget, untrusted } from "../security/audit";
+import { audit, SubrequestBudget, untrusted, recentAudit } from "../security/audit";
+import { SPECIALISTS, routeAgent, canUse, type SpecialistId, type ToolName } from "./specialists";
+import { configHealth } from "../db/config";
+import { listCvs } from "../db/outbox";
+import * as jobs from "../db/jobs";
+import { startJobWorkflow } from "../bot/commands";
 
 export interface ChatReply {
 	text: string;
 	extra: Array<{ text: string; buttons?: Button[][] }>;
 	provider: string;
+	agent: SpecialistId;
+	removedUnverified: number;
 }
 
 export class NoToolModelError extends Error {}
@@ -55,68 +62,53 @@ ${contacted.length ? `Already contacted (do not suggest again): ${contacted.slic
 Today is ${new Date().toISOString().slice(0, 10)}.`;
 }
 
-export function toolSpecs(hasMcp: boolean): ToolSpec[] {
-	const specs: ToolSpec[] = [
-		{
-			type: "function",
-			function: {
-				name: "web_search",
-				description: "Search the web. Returns titles, links and snippets.",
-				parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
+const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: "object", properties, required });
+
+const TOOL_SPECS: Record<ToolName, ToolSpec["function"]> = {
+	web_search: { name: "web_search", description: "Search the web. Returns titles, links and snippets.", parameters: obj({ query: { type: "string" } }, ["query"]) },
+	read_page: { name: "read_page", description: "Read a public web page (text and any email addresses on it).", parameters: obj({ url: { type: "string" } }, ["url"]) },
+	remember: { name: "remember", description: "Save a lasting fact or preference about the user.", parameters: obj({ fact: { type: "string" } }, ["fact"]) },
+	recall_memory: {
+		name: "recall_memory",
+		description: "Find saved facts about the user (by words). Empty query lists the latest.",
+		parameters: obj({ query: { type: "string" } }),
+	},
+	forget_memory: { name: "forget_memory", description: "Delete one saved fact by its number, only when the user asks.", parameters: obj({ id: { type: "number" } }, ["id"]) },
+	prepare_email: {
+		name: "prepare_email",
+		description: "Create an email draft shown to the user with send buttons. Nothing is sent until he presses a button.",
+		parameters: obj(
+			{
+				to: { type: "string", description: "One recipient email address" },
+				subject: { type: "string" },
+				body: { type: "string" },
+				lang: { type: "string", description: "en or fr (chooses which CV is attached)" },
 			},
-		},
-		{
-			type: "function",
-			function: {
-				name: "read_page",
-				description: "Read a public web page (text and any email addresses on it).",
-				parameters: { type: "object", properties: { url: { type: "string" } }, required: ["url"] },
-			},
-		},
-		{
-			type: "function",
-			function: {
-				name: "remember",
-				description: "Save a lasting fact or preference about the user.",
-				parameters: { type: "object", properties: { fact: { type: "string" } }, required: ["fact"] },
-			},
-		},
-		{
-			type: "function",
-			function: {
-				name: "prepare_email",
-				description: "Create an email draft shown to the user with send buttons. Nothing is sent until he presses a button.",
-				parameters: {
-					type: "object",
-					properties: {
-						to: { type: "string", description: "One recipient email address" },
-						subject: { type: "string" },
-						body: { type: "string" },
-						lang: { type: "string", description: "en or fr (chooses which CV is attached)" },
-					},
-					required: ["to", "subject", "body"],
-				},
-			},
-		},
-	];
-	if (hasMcp)
-		specs.push({
-			type: "function",
-			function: {
-				name: "mcp_call",
-				description: "Call a tool on one of the user's MCP servers (for example zapier). Reading tools run now; changing tools wait for his approval.",
-				parameters: {
-					type: "object",
-					properties: {
-						server: { type: "string" },
-						tool: { type: "string" },
-						arguments: { type: "object", description: "Tool arguments as a JSON object" },
-					},
-					required: ["server", "tool"],
-				},
-			},
-		});
-	return specs;
+			["to", "subject", "body"],
+		),
+	},
+	mcp_call: {
+		name: "mcp_call",
+		description: "Call a tool on one of the user's MCP servers (for example zapier). Reading tools run now; changing tools wait for his approval.",
+		parameters: obj(
+			{ server: { type: "string" }, tool: { type: "string" }, arguments: { type: "object", description: "Tool arguments as a JSON object" } },
+			["server", "tool"],
+		),
+	},
+	list_contacted: { name: "list_contacted", description: "Emails and websites the user already contacted (do not contact again).", parameters: obj({}) },
+	cv_info: { name: "cv_info", description: "Which CV files are saved in the bot (language, file name, size).", parameters: obj({}) },
+	security_status: { name: "security_status", description: "Key encryption status (names only) and the latest external actions.", parameters: obj({}) },
+	start_big_task: {
+		name: "start_big_task",
+		description: "Start a big task in the background: a planner splits it into up to 4 parts, specialist agents work in parallel, a verifier checks, and the result is sent to the user later.",
+		parameters: obj({ goal: { type: "string" } }, ["goal"]),
+	},
+};
+
+export function toolSpecs(agent: SpecialistId, hasMcp: boolean, hasWorkflow = true): ToolSpec[] {
+	return SPECIALISTS[agent].tools
+		.filter((t) => (t !== "mcp_call" || hasMcp) && (t !== "start_big_task" || hasWorkflow))
+		.map((t) => ({ type: "function" as const, function: TOOL_SPECS[t] }));
 }
 
 function parseArgs(tc: ToolCall): Record<string, unknown> {
@@ -132,12 +124,72 @@ const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n) + " ...(cut
 
 interface RunState {
 	extra: ChatReply["extra"];
+	agent: SpecialistId;
+	chatId?: number;
+	/** Everything the model was shown by tools (for the QA check of emails and links). */
+	seen: string[];
 }
 
 async function runTool(env: BotEnv, tc: ToolCall, st: RunState, f: typeof fetch | undefined): Promise<string> {
 	const a = parseArgs(tc);
 	const name = tc.function.name;
+	if (!canUse(st.agent, name)) {
+		await audit(env.DB, { actor: `agent:${st.agent}`, action: "tool.denied", target: name, status: "denied" });
+		return `error: permission denied. The ${SPECIALISTS[st.agent].nameEn} agent may only use: ${SPECIALISTS[st.agent].tools.join(", ")}`;
+	}
 	try {
+		const out = await runAllowedTool(env, name, a, st, f);
+		st.seen.push(out);
+		return out;
+	} catch (err) {
+		return `error: ${err instanceof Error ? err.message.slice(0, 200) : "failed"}`;
+	}
+}
+
+async function runAllowedTool(env: BotEnv, name: string, a: Record<string, unknown>, st: RunState, f: typeof fetch | undefined): Promise<string> {
+	{
+		if (name === "recall_memory") {
+			const q = String(a.query ?? "").trim().toLowerCase();
+			const all = await store.listMemory(env.DB, 200);
+			const words = q.split(/\s+/).filter((w) => w.length > 1);
+			const hits = words.length ? all.filter((m) => words.some((w) => m.content.toLowerCase().includes(w))) : all.slice(0, 15);
+			return hits.length ? hits.slice(0, 20).map((m) => `#${m.id}: ${m.content}`).join("\n") : "nothing saved about this";
+		}
+		if (name === "forget_memory") {
+			const id = Number(a.id);
+			if (!Number.isInteger(id) || id <= 0) return "error: give the memory number";
+			const ok = await store.deleteMemory(env.DB, id);
+			if (ok) await audit(env.DB, { actor: `agent:${st.agent}`, action: "memory.delete", target: `#${id}`, status: "ok" });
+			return ok ? `memory #${id} deleted` : `memory #${id} not found`;
+		}
+		if (name === "list_contacted") {
+			const list = await listContacted(env.DB, 300);
+			return list.length ? `${list.length} contacted:\n${list.join(", ")}` : "nobody recorded yet";
+		}
+		if (name === "cv_info") {
+			const cvs = await listCvs(env.DB);
+			return cvs.length ? cvs.map((c) => `${c.lang}: ${c.filename} (${Math.round(c.size / 1024)} KB)`).join("\n") : "no CV saved. The user can send his CV as a PDF file to the bot.";
+		}
+		if (name === "security_status") {
+			const h = await configHealth(env.DB, env.MASTER_KEY);
+			const log = await recentAudit(env.DB, 10);
+			return [
+				`encryption: ${h.masterKey ? "on" : "off (MASTER_KEY missing)"}; encrypted keys: ${h.encrypted}; plain: ${h.plain.join(", ") || "none"}; unreadable: ${h.unreadable.join(", ") || "none"}`,
+				"recent actions:",
+				...log.map((r) => `${new Date(r.ts).toISOString().slice(0, 16)} ${r.action} ${r.target ?? ""} [${r.status}]`),
+			].join("\n");
+		}
+		if (name === "start_big_task") {
+			const goal = String(a.goal ?? "").trim().slice(0, 4000);
+			if (!goal) return "error: empty goal";
+			if (st.chatId == null) return "error: no chat id";
+			const { job, existing } = await jobs.createJob(env.DB, st.chatId, goal);
+			if (existing) return `the same task is already registered as #${job.id} (${job.status}).`;
+			const msg = await startJobWorkflow(env, job.id);
+			await audit(env.DB, { actor: `agent:${st.agent}`, action: "task.start", target: `#${job.id}`, status: "ok" });
+			st.extra.push({ text: msg });
+			return `big task #${job.id} started in the background; the user will get the plan and the result in this chat.`;
+		}
 		if (name === "web_search") {
 			const q = String(a.query ?? "").trim();
 			if (!q) return "error: empty query";
@@ -201,15 +253,30 @@ async function runTool(env: BotEnv, tc: ToolCall, st: RunState, f: typeof fetch 
 			return untrusted(`${cfg.name}/${tool}`, clip(res, 6000));
 		}
 		return `error: unknown tool ${name}`;
-	} catch (err) {
-		return `error: ${err instanceof Error ? err.message.slice(0, 200) : "failed"}`;
 	}
+}
+
+const EMAIL_IN_TEXT = /[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,24}/gi;
+const URL_IN_TEXT = /https?:\/\/[^\s<>()"'\]]+/gi;
+
+/** QA: emails and links in the answer must appear in something the model was actually shown. */
+export function verifyAnswer(answer: string, seen: string[]): { text: string; removed: number } {
+	const corpus = seen.join("\n").toLowerCase();
+	let removed = 0;
+	const check = (m: string) => {
+		const clean = m.replace(/[.,;:!?)]+$/, "");
+		if (corpus.includes(clean.toLowerCase())) return m;
+		removed++;
+		return "[غير متحقق]" + m.slice(clean.length);
+	};
+	const text = answer.replace(URL_IN_TEXT, check).replace(EMAIL_IN_TEXT, (m) => (m.includes("[غير") ? m : check(m)));
+	return { text: removed ? `${text}\n\n(المدقق حذف ${removed} إيميل/رابط ما لقيتهمش في المصادر.)` : text, removed };
 }
 
 export async function runChatAgent(
 	env: BotEnv,
 	text: string,
-	opts: { fetchImpl?: typeof fetch; budgetMs?: number; maxSteps?: number; maxSubrequests?: number } = {},
+	opts: { fetchImpl?: typeof fetch; budgetMs?: number; maxSteps?: number; maxSubrequests?: number; chatId?: number; agent?: SpecialistId } = {},
 ): Promise<ChatReply> {
 	const providers = toolCapable(buildProviders(env, Boolean(env.AI)));
 	if (!providers.length) throw new NoToolModelError("no tool-capable provider");
@@ -219,13 +286,18 @@ export async function runChatAgent(
 	const memories = (await store.listMemory(env.DB, 30)).map((m) => m.content);
 	const contacted = await listContacted(env.DB, 100);
 	const history = await store.recentMessages(env.DB, 10);
+	const agent: SpecialistId = opts.agent ?? routeAgent(text);
+	const spec = SPECIALISTS[agent];
+	const sys =
+		systemPrompt(env, memories, contacted, servers.map((s) => `${s.name} (${maskUrl(s.url)})`)) +
+		`\n\nYou are now acting as the ${spec.nameEn} agent. ${spec.focus}\nTools you may use: ${spec.tools.join(", ")}. If the request needs a tool you do not have, say which agent can do it.`;
 	const messages: ToolMessage[] = [
-		{ role: "system", content: systemPrompt(env, memories, contacted, servers.map((s) => `${s.name} (${maskUrl(s.url)})`)) },
+		{ role: "system", content: sys },
 		...history.map((h) => ({ role: h.role, content: clip(h.content, 1500) }) as ToolMessage),
 		{ role: "user", content: text },
 	];
-	const tools = toolSpecs(servers.length > 0);
-	const st: RunState = { extra: [] };
+	const tools = toolSpecs(agent, servers.length > 0, Boolean(env.AGENT_WORKFLOW));
+	const st: RunState = { extra: [], agent, chatId: opts.chatId, seen: [sys, text, ...history.map((h) => h.content), ...memories] };
 	const budgetCalls = new SubrequestBudget(opts.maxSubrequests ?? 40);
 	const f = budgetCalls.wrap(opts.fetchImpl ?? ((i: RequestInfo | URL, init?: RequestInit) => fetch(i, init)));
 	let provider = providers[0].name;
@@ -240,11 +312,16 @@ export async function runChatAgent(
 		});
 		await store.logProviderAttempts(env.DB, res.attempts);
 		provider = res.provider;
-		if (!res.toolCalls.length) return { text: res.content, extra: st.extra, provider };
+		if (!res.toolCalls.length) {
+			const qa = verifyAnswer(res.content, st.seen);
+			await store.setAgentState(env.DB, `chat:${agent}`, "done");
+			return { text: qa.text, extra: st.extra, provider, agent, removedUnverified: qa.removed };
+		}
 		messages.push({ role: "assistant", content: res.content || null, tool_calls: res.toolCalls });
 		const outs = await Promise.all(res.toolCalls.slice(0, 4).map((tc) => runTool(env, tc, st, f)));
 		res.toolCalls.forEach((tc, i) => messages.push({ role: "tool", tool_call_id: tc.id, content: outs[i] ?? "skipped: too many calls at once" }));
 	}
 	const fallback = st.extra.length ? "حضرتلك اللي تحت. شوفو واضغط على الزر." : "ما كملتش في الوقت. عاود ابعث الطلب بطريقة أقصر.";
-	return { text: fallback, extra: st.extra, provider };
+	await store.setAgentState(env.DB, `chat:${agent}`, "failed", "time or call budget reached");
+	return { text: fallback, extra: st.extra, provider, agent, removedUnverified: 0 };
 }

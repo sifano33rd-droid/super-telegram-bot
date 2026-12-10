@@ -152,3 +152,15 @@ describe("CV upload without commands", () => {
 		expect(cvLang("/cv de", "cv.pdf")).toBe("de");
 	});
 });
+
+describe("orchestrator permissions in chat", () => {
+	it("a research request cannot call prepare_email (denied and logged)", async () => {
+		const t = setup([call("prepare_email", { to: "a@b.com", subject: "x", body: "y" }), { content: "ما نقدرش" }]);
+		await t.say("ابحث وقارن أسعار الفيزا");
+		const toolMsg = (t.modelBodies[1].messages as Array<{ role: string; content: string }>).find((m) => m.role === "tool")!;
+		expect(toolMsg.content).toContain("permission denied");
+		const log = await (t.db as unknown as D1Database).prepare("SELECT action, status FROM audit_log").all<{ action: string; status: string }>();
+		expect(log.results).toContainEqual({ action: "tool.denied", status: "denied" });
+		expect(t.withButtons().length).toBe(0);
+	});
+});

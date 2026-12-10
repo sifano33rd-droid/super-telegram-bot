@@ -182,7 +182,7 @@ async function respondToText(env: BotEnv, chatId: number, updateId: number, text
 		// Natural chat: the model picks the tools itself (search, pages, memory, email drafts, MCP apps).
 		let extra: Array<{ text: string; buttons?: import("./telegram").Button[][] }> = [];
 		try {
-			const r = await runChatAgent(env, text, { fetchImpl: f });
+			const r = await runChatAgent(env, text, { fetchImpl: f, chatId });
 			reply = r.text;
 			extra = r.extra;
 		} catch (err) {

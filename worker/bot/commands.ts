@@ -1,5 +1,6 @@
 /** Telegram command handlers. Replies are plain text; Arabic by default with English where useful. */
 import { AGENTS, COMMAND_TO_AGENT } from "../agents/registry";
+import { SPECIALISTS } from "../agents/specialists";
 import { configHealth } from "../db/config";
 import { recentAudit } from "../security/audit";
 import { buildProviders } from "../ai/provider";
@@ -75,7 +76,14 @@ export async function handleCommand(cmd: string, args: string, ctx: CommandConte
 		case "agents": {
 			const states = await store.listAgentStates(env.DB);
 			const byId = new Map(states.map((s) => [s.agent, s]));
-			return Object.values(AGENTS)
+			const specialists = Object.values(SPECIALISTS)
+				.map((a) => {
+					const s = byId.get(`chat:${a.id}`);
+					const state = s ? `${s.status}, runs ${s.runs}, fails ${s.failures}` : "ما خدمش بعد";
+					return `${a.nameAr} / ${a.nameEn}\n  ${a.descAr}\n  الأدوات: ${a.tools.join(", ")}\n  الحالة: ${state}`;
+				})
+				.join("\n\n");
+			const legacy = Object.values(AGENTS)
 				.map((a) => {
 					const s = byId.get(a.id);
 					const cmdLabel = a.command ? `/${a.command}` : a.id === "supervisor" ? "(رسالة عادية)" : "(داخلي)";
@@ -83,6 +91,7 @@ export async function handleCommand(cmd: string, args: string, ctx: CommandConte
 					return `${a.nameAr} / ${a.nameEn} ${cmdLabel}\n  ${a.descriptionAr}\n  الحالة: ${state}`;
 				})
 				.join("\n\n");
+			return `الوكلاء في المحادثة العادية (المنسق يختار واحد حسب طلبك):\n\n${specialists}\n\nوكلاء المهام الكبيرة (/run) والأوامر:\n\n${legacy}`;
 		}
 		case "status": {
 			const providers = buildProviders(env, Boolean(env.AI)).map((p) => `${p.name} (${p.model})`);
