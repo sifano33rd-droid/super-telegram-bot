@@ -306,4 +306,25 @@ describe("MCP client", () => {
 		expect(String(await handleCommand("mcp", "call demo delete_all {}", ctx))).toContain("ماهيش في القائمة المسموحة");
 		expect(String(await handleCommand("mcp", "call demo search [1]", ctx))).toContain("JSON object");
 	});
+
+describe("adding MCP servers from Telegram", () => {
+	it("/mcp add stores the server, deletes the message, and /mcp lists it with the key hidden", async () => {
+		const t = setup();
+		const { withConfig } = await import("../worker/db/config");
+		await withConfig(t.env); // schema
+		const url = "https://mcp.zapier.com/api/mcp/s/ABCDEFGHIJKLMNOPQRSTUVWX12345/mcp";
+		await t.msg({ text: `/mcp add Zapier ${url}` });
+		expect(t.sent.some((s) => s.method === "deleteMessage")).toBe(true);
+		expect(t.texts().at(-1)).toContain("تزاد zapier");
+		const env2 = await withConfig({ ...t.env, MCP_SERVERS_USER: undefined });
+		expect(env2.MCP_SERVERS_USER).toContain("mcp.zapier.com");
+		const { handleCommand } = await import("../worker/bot/commands");
+		const list = String(await handleCommand("mcp", "", { env: env2, updateId: 1, chatId: 7 }));
+		expect(list).toContain("zapier: mcp.zapier.com");
+		expect(list).not.toContain("ABCDEFGHIJKLMNOPQRSTUVWX12345");
+		await t.msg({ text: "/mcp add bad http://localhost/x" });
+		expect(t.texts().at(-1)).toContain("استعمل");
+		await t.msg({ text: "/mcp del zapier" });
+		expect(t.texts().at(-1)).toContain("تنحى zapier");
+	});
 });

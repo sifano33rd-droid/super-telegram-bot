@@ -12,6 +12,7 @@ import type { SmtpConnect } from "../email/smtp";
 import { ensureSchema } from "../db/schema";
 import { readConfig, setConfig, USER_SETTABLE, type ConfigKey } from "../db/config";
 import { tgCall } from "./telegram";
+import { loadMcpServers } from "../tools/mcp";
 
 export interface HandlerDeps {
 	smtpConnect?: SmtpConnect;
@@ -126,6 +127,33 @@ async function handleSetKey(env: BotEnv, msg: TgMessage, args: string, f: typeof
 	await sendText(token, msg.chat.id, `تحفظ ${name} (ومسحت رسالتك باش المفتاح ما يبقاش في الشات). شوف /status`, f);
 }
 
+/** "/mcp add <name> <https url> [token]" and "/mcp del <name>": stored in D1; the message is deleted (URLs often hold a key). */
+async function handleMcpEdit(env: BotEnv, msg: TgMessage, action: string, rest: string, f: typeof fetch): Promise<void> {
+	const token = env.TELEGRAM_BOT_TOKEN!;
+	try {
+		await tgCall(token, "deleteMessage", { chat_id: msg.chat.id, message_id: msg.message_id }, f);
+	} catch {
+		// best effort
+	}
+	const list = loadMcpServers((await readConfig(env.DB)).MCP_SERVERS_USER);
+	const [rawName, url, bearer] = rest.trim().split(/\s+/);
+	const name = (rawName ?? "").toLowerCase();
+	if (action === "del") {
+		const left = list.filter((s) => s.name !== name);
+		await setConfig(env.DB, { MCP_SERVERS_USER: left.length ? JSON.stringify(left) : null });
+		await sendText(token, msg.chat.id, left.length < list.length ? `تنحى ${name}.` : `ما لقيتش ${name}.`, f);
+		return;
+	}
+	const candidate = { name, url: url ?? "", ...(bearer ? { token: bearer } : {}) };
+	if (!loadMcpServers(JSON.stringify([candidate])).length) {
+		await sendText(token, msg.chat.id, "استعمل: /mcp add zapier https://mcp.zapier.com/...\n(الاسم: حروف إنجليزية وأرقام، والرابط لازم يبدا بـ https)", f);
+		return;
+	}
+	const next = [...list.filter((s) => s.name !== name), candidate];
+	await setConfig(env.DB, { MCP_SERVERS_USER: JSON.stringify(next) });
+	await sendText(token, msg.chat.id, `تزاد ${name} (ومسحت رسالتك على خاطر الرابط فيه مفتاح). جرب: /mcp tools ${name}`, f);
+}
+
 async function sendReply(token: string, chatId: number, reply: CommandReply, f: typeof fetch): Promise<void> {
 	if (typeof reply === "string") return sendText(token, chatId, reply, f);
 	if (reply.buttons?.length) return sendWithButtons(token, chatId, reply.text, reply.buttons, f);
@@ -175,6 +203,8 @@ export async function processMessage(env: BotEnv, update: TgUpdate, fetchImpl?: 
 		}
 		const sk = /^\/setkey(?:@\w+)?(?:\s+([\s\S]*))?$/i.exec(text);
 		if (sk) return await handleSetKey(env, msg, sk[1] ?? "", f);
+		const me = /^\/mcp(?:@\w+)?\s+(add|del)\b([\s\S]*)$/i.exec(text);
+		if (me) return await handleMcpEdit(env, msg, me[1].toLowerCase(), me[2] ?? "", f);
 		await respondToText(env, chatId, update.update_id, text, f);
 		if (update.update_id % 50 === 0) await store.pruneOld(env.DB);
 	} catch (err) {

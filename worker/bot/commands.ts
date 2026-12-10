@@ -11,7 +11,7 @@ import { runAgentTooled } from "../agents/tooled";
 import { searchProviders } from "../tools/web";
 import { composeEmail, outboxCommand, type Reply } from "../email/flow";
 import { listCvs } from "../db/outbox";
-import { clientFor, loadMcpServers } from "../tools/mcp";
+import { allMcpServers, clientFor, maskUrl } from "../tools/mcp";
 
 export type CommandReply = string | Reply;
 
@@ -32,7 +32,7 @@ export const HELP_TEXT = [
 	"/compose <إيميل> <طلبك> - يكتب إيميل ويوريهولك، وما يتبعث حتى تضغط ابعث",
 	"/outbox - الإيميلات وحالتها | /outbox <رقم> - افتح وحدة",
 	"/cv - الـ CV المحفوظ (ابعث PDF مع /cv en ولا /cv fr)",
-	"/mcp - أدوات خارجية | /mcp tools <اسم> | /mcp call <اسم> <أداة> {json}",
+	"/mcp - أدوات خارجية | /mcp add <اسم> <رابط> | /mcp tools <اسم> | /mcp call <اسم> <أداة> {json}",
 	"ابعث رسالة صوتية: نسمعها ونجاوب. ابعث صورة (مع سؤال ولا بلا): نقراها.",
 	"/setkey <اسم> <مفتاح> - زيد مفتاح (gemini، groq، tavily، gmail، gmailpass). الرسالة تتمسح وحدها",
 	"/tasks - آخر المهام",
@@ -97,7 +97,7 @@ export async function handleCommand(cmd: string, args: string, ctx: CommandConte
 				`المهام: done ${counts.done ?? 0}, failed ${counts.failed ?? 0}, running ${counts.running ?? 0}, queued ${counts.queued ?? 0}`,
 				`المهام الكبيرة (/run): done ${jc.done ?? 0}, partial ${jc.partial ?? 0}, failed ${jc.failed ?? 0}, running ${(jc.running ?? 0) + (jc.planning ?? 0) + (jc.verifying ?? 0) + (jc.queued ?? 0)}`,
 				`Workflows: ${env.AGENT_WORKFLOW ? "مربوط" : "ماهوش مربوط"}`,
-				`إرسال الإيميل: ${env.GMAIL_ADDRESS && env.GMAIL_APP_PASSWORD ? "مفعل" : "ماهوش مفعل"} | MCP: ${loadMcpServers(env.MCP_SERVERS).length} خادم`,
+				`إرسال الإيميل: ${env.GMAIL_ADDRESS && env.GMAIL_APP_PASSWORD ? "مفعل" : "ماهوش مفعل"} | MCP: ${allMcpServers(env).length} خادم`,
 				`البحث في الأنترنت: ${env.WEB_RESEARCH === "off" ? "مطفي" : searchProviders(env).join(" > ") || "ما كاين حتى مزود. زيد TAVILY_API_KEY ولا GEMINI_API_KEY"}`,
 				"قاعدة البيانات: تخدم",
 			].join("\n");
@@ -340,11 +340,14 @@ async function contactedCommand(args: string, ctx: CommandContext): Promise<stri
 
 async function mcpCommand(args: string, ctx: CommandContext): Promise<string> {
 	const { env } = ctx;
-	const servers = loadMcpServers(env.MCP_SERVERS);
+	const servers = allMcpServers(env);
 	const [sub, name, tool, ...rest] = args.trim().split(/\s+/);
 	if (!sub) {
-		if (!servers.length) return "ما كاين حتى خادم MCP. زيدهم في MCP_SERVERS (شوف README.ar.md).";
-		return servers.map((s) => `${s.name}: ${new URL(s.url).hostname}${s.allow ? ` (مسموح: ${s.allow.join(", ")})` : ""}`).join("\n");
+		if (!servers.length) return "ما كاين حتى خادم MCP. زيد واحد: /mcp add zapier الرابط";
+		return (
+			servers.map((s) => `${s.name}: ${maskUrl(s.url)}${s.allow ? ` (مسموح: ${s.allow.join(", ")})` : ""}`).join("\n") +
+			"\n\nالأدوات: /mcp tools اسم | تشغيل: /mcp call اسم أداة {json} | نحي: /mcp del اسم"
+		);
 	}
 	const cfg = servers.find((s) => s.name === (name ?? "").toLowerCase());
 	if (!cfg) return `ما لقيتش الخادم "${name ?? ""}". شوف /mcp`;

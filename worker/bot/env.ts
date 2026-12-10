@@ -33,6 +33,8 @@ export interface BotEnv {
 	GROQ_VISION_MODEL?: string;
 	WORKERS_AI_WHISPER_MODEL?: string;
 	MCP_SERVERS?: string;
+	/** MCP servers added from Telegram with /mcp add (JSON, stored in D1). */
+	MCP_SERVERS_USER?: string;
 	/** Phase 2: Cloudflare Workflow that runs multi-agent jobs (binding from wrangler.jsonc). */
 	AGENT_WORKFLOW?: AgentWorkflowBinding;
 }

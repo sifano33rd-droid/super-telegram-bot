@@ -12,6 +12,8 @@ export interface McpServerConfig {
 	token_secret?: string;
 	/** If set, only these tools can be called. */
 	allow?: string[];
+	/** Bearer token stored with the server (servers added from Telegram). */
+	token?: string;
 }
 
 export interface McpTool {
@@ -31,7 +33,13 @@ export function loadMcpServers(raw: string | undefined): McpServerConfig[] {
 		return arr
 			.filter((s): s is McpServerConfig => !!s && typeof s === "object" && typeof (s as McpServerConfig).name === "string" && typeof (s as McpServerConfig).url === "string")
 			.filter((s) => /^[a-z0-9_-]{1,30}$/i.test(s.name) && s.url.startsWith("https://") && isSafeUrl(s.url))
-			.map((s) => ({ name: s.name.toLowerCase(), url: s.url, token_secret: s.token_secret, allow: Array.isArray(s.allow) ? s.allow.map(String) : undefined }));
+			.map((s) => ({
+				name: s.name.toLowerCase(),
+				url: s.url,
+				token_secret: s.token_secret,
+				token: typeof s.token === "string" && s.token ? s.token : undefined,
+				allow: Array.isArray(s.allow) ? s.allow.map(String) : undefined,
+			}));
 	} catch {
 		return [];
 	}
@@ -153,7 +161,24 @@ export class McpClient {
 	}
 }
 
+/** Servers from wrangler.jsonc (MCP_SERVERS) plus the ones added from Telegram (MCP_SERVERS_USER). */
+export function allMcpServers(env: { MCP_SERVERS?: string; MCP_SERVERS_USER?: string }): McpServerConfig[] {
+	const byName = new Map<string, McpServerConfig>();
+	for (const s of [...loadMcpServers(env.MCP_SERVERS), ...loadMcpServers(env.MCP_SERVERS_USER)]) byName.set(s.name, s);
+	return [...byName.values()];
+}
+
+/** Hide secrets inside an MCP URL (e.g. Zapier puts the key in the path). */
+export function maskUrl(url: string): string {
+	try {
+		const u = new URL(url);
+		return `${u.hostname}${u.pathname.replace(/[A-Za-z0-9_-]{16,}/g, (s) => s.slice(0, 4) + "...")}`;
+	} catch {
+		return "?";
+	}
+}
+
 export function clientFor(env: Record<string, unknown>, cfg: McpServerConfig, f?: typeof fetch): McpClient {
-	const token = cfg.token_secret ? (env[cfg.token_secret] as string | undefined) : undefined;
+	const token = cfg.token ?? (cfg.token_secret ? (env[cfg.token_secret] as string | undefined) : undefined);
 	return new McpClient(cfg, token, f);
 }

@@ -20,6 +20,7 @@ export const CONFIG_KEYS = [
 	"OPENAI_COMPAT_BASE_URL",
 	"OPENAI_COMPAT_API_KEY",
 	"OPENAI_COMPAT_MODEL",
+	"MCP_SERVERS_USER",
 ] as const;
 export type ConfigKey = (typeof CONFIG_KEYS)[number];
 
