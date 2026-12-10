@@ -70,7 +70,7 @@ const call = (name: string, args: unknown, id = "c1") => ({ tool_calls: [{ id, t
 describe("natural chat agent", () => {
 	it("answers plain text without commands and sends tools to the model", async () => {
 		const t = setup([{ content: "مرحبا سيف" }]);
-		await t.say("واش راك");
+		await t.say("عندي سؤال على app تاعي");
 		expect(t.texts().at(-1)).toBe("مرحبا سيف");
 		const names = (t.modelBodies[0].tools as Array<{ function: { name: string } }>).map((x) => x.function.name);
 		expect(names).toEqual(expect.arrayContaining(["web_search", "read_page", "remember", "prepare_email", "mcp_call"]));
@@ -162,5 +162,45 @@ describe("orchestrator permissions in chat", () => {
 		const log = await (t.db as unknown as D1Database).prepare("SELECT action, status FROM audit_log").all<{ action: string; status: string }>();
 		expect(log.results).toContainEqual({ action: "tool.denied", status: "denied" });
 		expect(t.withButtons().length).toBe(0);
+	});
+});
+
+
+describe("greetings and casual chat (regression)", () => {
+	const sysOf = (b: Record<string, unknown>) => (b.messages as Array<{ role: string; content: string }>)[0].content;
+	for (const g of ["واش راك", "واش راك خويا؟", "السلام عليكم", "كيف حالك", "Hello!", "hi, how are you?", "salut ça va"]) {
+		it(`"${g}" goes to the orchestrator in chat mode: no tools, no app talk`, async () => {
+			const t = setup([{ content: "لاباس الحمد لله، وانت؟" }]);
+			await t.say(g);
+			expect(t.texts().at(-1)).toBe("لاباس الحمد لله، وانت؟");
+			const body = t.modelBodies[0];
+			expect(body.tools).toBeUndefined();
+			const sys = sysOf(body);
+			expect(sys).toContain("greeting or casual chat");
+			expect(sys).toContain("Algerian Darija");
+			expect(sys.toLowerCase()).not.toContain("inspect_zapier_actions");
+			expect(sys).toContain("Do not mention or suggest tools");
+			expect(t.mcp.length).toBe(0);
+			expect(t.withButtons().length).toBe(0);
+		});
+	}
+
+	it("a greeting followed by a real request is not small talk", async () => {
+		const t = setup([{ content: "ok" }]);
+		await t.say("السلام عليكم، شوف الإيميلات الجدد في gmail تاعي");
+		const names = (t.modelBodies[0].tools as Array<{ function: { name: string } }>).map((x) => x.function.name);
+		expect(names).toContain("mcp_call");
+		expect(sysOf(t.modelBodies[0])).toContain("inspect_zapier_actions");
+	});
+
+	it("a research request gets web tools but no Zapier guide", async () => {
+		const t = setup([{ content: "ok" }]);
+		await t.say("ابحث وقارن أسعار الفيزا");
+		const names = (t.modelBodies[0].tools as Array<{ function: { name: string } }>).map((x) => x.function.name);
+		expect(names).toContain("web_search");
+		expect(names).not.toContain("mcp_call");
+		const sys = sysOf(t.modelBodies[0]);
+		expect(sys).not.toContain("inspect_zapier_actions");
+		expect(sys).toContain("Do not suggest tools, apps or integrations");
 	});
 });
