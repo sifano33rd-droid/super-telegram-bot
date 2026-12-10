@@ -86,7 +86,9 @@ export class McpClient {
 	constructor(cfg: McpServerConfig, token: string | undefined, f: typeof fetch = fetch) {
 		this.cfg = cfg;
 		this.token = token;
-		this.f = f;
+		// Workers throws "Illegal invocation" if the global fetch is called as a method of another object,
+		// so always call it through a plain wrapper.
+		this.f = (input, init) => f(input, init);
 	}
 
 	private headers(): Record<string, string> {
@@ -106,7 +108,9 @@ export class McpClient {
 		try {
 			return await this.f(this.cfg.url, { method: "POST", headers: this.headers(), body: JSON.stringify(payload), signal: c.signal });
 		} catch (e) {
-			throw new McpError(e instanceof Error && e.name === "AbortError" ? "timeout" : "network error");
+			if (e instanceof Error && e.name === "AbortError") throw new McpError("timeout");
+			const detail = e instanceof Error ? e.message : String(e);
+			throw new McpError(`network error: ${detail.slice(0, 150)}`);
 		} finally {
 			clearTimeout(t);
 		}
