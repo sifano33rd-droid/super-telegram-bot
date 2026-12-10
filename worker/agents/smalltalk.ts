@@ -30,6 +30,10 @@ const FILLERS = ["كي", "يا", "خويا", "خو", "صاحبي", "حبيبي",
 function normalize(text: string): string {
 	return text
 		.toLowerCase()
+		.replace(/[\u200b-\u200f\u061c\u2066-\u2069\ufeff]/g, "") // zero-width and direction marks
+		.replace(/\u06cc/g, "ي")
+		.replace(/\u06a9/g, "ك")
+		.replace(/[\u0623\u0625\u0622]/g, (c) => c) // keep hamza forms (phrases list has both)
 		.replace(/[\u064B-\u0652\u0640]/g, "") // Arabic diacritics and tatweel
 		.replace(/[!?.,،؟؛:;"'()\-_*~…]+/g, " ")
 		.replace(/[\u{1F000}-\u{1FFFF}\u{2600}-\u{27BF}]/gu, " ")
@@ -56,4 +60,38 @@ export function isSmallTalk(text: string): boolean {
 	if (!matched) return false;
 	const left = rest.split(" ").filter((w) => w && !FILLERS.includes(w));
 	return left.length === 0;
+}
+
+const TOOL_WORDS = /zapier|زابير|gmail|جيميل|mcp|sheets?|شيت|canva|كانفا|webhook|أداة|اداة|أدوات|ادوات|تطبيق|تطبيقات|integration|tool|\/[a-z]+|خيارات|options/i;
+
+/** Language of a short message, for the fixed fallback greeting. */
+export function greetingLang(text: string): "ar" | "en" | "fr" {
+	if (/[\u0600-\u06ff]/.test(text)) return "ar";
+	if (/\b(salut|bonjour|bonsoir|ça va|ca va|merci|coucou)\b/i.test(text)) return "fr";
+	if (/\b(salam|wach|wech|kirak|labas|sahit|saha)\b/i.test(text)) return "ar";
+	return "en";
+}
+
+export function defaultGreeting(text: string): string {
+	const l = greetingLang(text);
+	if (l === "fr") return "Ça va bien, merci. Et toi ?";
+	if (l === "en") return "I'm good, thanks. How are you?";
+	if (/شكرا|يعطيك|صحيت|بارك|merci|thanks|sahit|saha/i.test(text)) return "بلا مزية خويا، ربي يحفظك.";
+	return "لاباس الحمد لله، وانت واش راك؟";
+}
+
+/**
+ * Last guard for greetings: drop lines that mention tools/apps/commands and any list of options.
+ * If nothing natural is left, use a fixed short greeting in the user's language.
+ */
+export function cleanCasualReply(reply: string, userText: string): string {
+	const lines = reply
+		.split("\n")
+		.map((l) => l.trim())
+		.filter(Boolean);
+	const listLines = lines.filter((l) => /^(\d+[.)\-]|[-*•])\s*/.test(l));
+	const kept = lines.filter((l) => !TOOL_WORDS.test(l) && !(listLines.length >= 2 && listLines.includes(l)));
+	const out = kept.join("\n").trim();
+	if (!out || out.length > 300) return defaultGreeting(userText);
+	return out;
 }

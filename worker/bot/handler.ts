@@ -13,7 +13,10 @@ import { ensureSchema } from "../db/schema";
 import { readConfig, setConfig, USER_SETTABLE, type ConfigKey } from "../db/config";
 import { tgCall } from "./telegram";
 import { loadMcpServers, allMcpServers, clientFor } from "../tools/mcp";
-import { runChatAgent, NoToolModelError } from "../agents/chat-agent";
+import { runChatAgent, NoToolModelError, casualPrompt } from "../agents/chat-agent";
+import { isSmallTalk, cleanCasualReply, defaultGreeting } from "../agents/smalltalk";
+import { chatWithFallback } from "../ai/provider";
+import { routeProviders, recordOutcomes } from "../ai/router";
 import { getAction, claimAction, finishAction, cancelAction } from "../db/actions";
 import { audit } from "../security/audit";
 
@@ -187,7 +190,7 @@ async function respondToText(env: BotEnv, chatId: number, updateId: number, text
 			extra = r.extra;
 		} catch (err) {
 			if (!(err instanceof NoToolModelError)) console.error("chat agent failed:", err instanceof Error ? err.message : "unknown");
-			reply = await runTask("supervisor", text, { env, updateId, fetchImpl: f });
+			reply = isSmallTalk(text) ? await casualFallback(env, text, f) : await runTask("supervisor", text, { env, updateId, fetchImpl: f });
 		}
 		await store.addMessage(env.DB, "user", text);
 		await store.addMessage(env.DB, "assistant", replyText(reply));
@@ -391,4 +394,23 @@ export function cvLang(caption: string, fileName: string): string {
 	if (/(^|[^a-z])(de|deutsch|german)([^a-z]|$)/.test(n)) return "de";
 	if (/(^|[^a-z])(it|italiano|italian)([^a-z]|$)/.test(n)) return "it";
 	return "en";
+}
+
+/** Greeting when the tool-capable models failed: any provider (incl. Workers AI), casual prompt, no history, guarded. */
+async function casualFallback(env: BotEnv, text: string, f: typeof fetch): Promise<string> {
+	try {
+		const providers = await routeProviders(env, "light");
+		const res = await chatWithFallback(
+			providers,
+			[
+				{ role: "system", content: casualPrompt() },
+				{ role: "user", content: text },
+			],
+			{ fetchImpl: f, ai: env.AI as never, timeoutMs: 12000 } as never,
+		);
+		await recordOutcomes(env.DB, res.attempts);
+		return cleanCasualReply(res.text, text);
+	} catch {
+		return defaultGreeting(text);
+	}
 }

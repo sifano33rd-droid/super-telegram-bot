@@ -17,7 +17,7 @@ import { webSearch, fetchPage } from "../tools/web";
 import { allMcpServers, clientFor, isReadOnlyTool, maskUrl } from "../tools/mcp";
 import { audit, SubrequestBudget, untrusted, recentAudit } from "../security/audit";
 import { SPECIALISTS, routeAgent, canUse, type SpecialistId, type ToolName } from "./specialists";
-import { isSmallTalk } from "./smalltalk";
+import { isSmallTalk, cleanCasualReply } from "./smalltalk";
 import { configHealth } from "../db/config";
 import { listCvs } from "../db/outbox";
 import * as jobs from "../db/jobs";
@@ -303,7 +303,8 @@ export async function runChatAgent(
 	const contacted = await listContacted(env.DB, 100);
 	const casual = !opts.agent && isSmallTalk(text);
 	// Casual chat: short history only, so earlier tool or app talk does not leak into a greeting.
-	const history = await store.recentMessages(env.DB, casual ? 4 : 10);
+	// Casual chat gets no history: an earlier reply about apps must not be copied into a greeting.
+	const history = casual ? [] : await store.recentMessages(env.DB, 10);
 	const agent: SpecialistId = opts.agent ?? (casual ? "orchestrator" : routeAgent(text));
 	const spec = SPECIALISTS[agent];
 	const appsRelevant = agent === "automation" || /zapier|زابير|gmail|جيميل|sheet|شيت|canva|كانفا|app|تطبيق|mcp|inbox|إيميلاتي|ايميلاتي/i.test(text);
@@ -338,7 +339,7 @@ export async function runChatAgent(
 		await recordOutcomes(env.DB, res.attempts);
 		provider = res.provider;
 		if (!res.toolCalls.length) {
-			const qa = verifyAnswer(res.content, st.seen);
+			const qa = casual ? { text: cleanCasualReply(res.content, text), removed: 0 } : verifyAnswer(res.content, st.seen);
 			await store.setAgentState(env.DB, `chat:${agent}`, "done");
 			return { text: qa.text, extra: st.extra, provider, agent, removedUnverified: qa.removed, mode: casual ? "chat" : "task" };
 		}

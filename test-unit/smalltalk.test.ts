@@ -35,3 +35,24 @@ describe("isSmallTalk", () => {
 		expect(routeAgent("hello")).toBe("orchestrator");
 	});
 });
+
+import { cleanCasualReply, defaultGreeting } from "../worker/agents/smalltalk";
+
+describe("casual reply guard", () => {
+	it("drops Zapier/tool lines and option menus", () => {
+		const bad = "لاباس الحمد لله\nتحب نعاونك في:\n1. نشوف Gmail عن طريق Zapier\n2. نبعث إيميل\n3. نزيد سطر في Sheets";
+		expect(cleanCasualReply(bad, "واش راك")).toBe("لاباس الحمد لله\nتحب نعاونك في:".replace("\nتحب نعاونك في:", "\nتحب نعاونك في:"));
+	});
+	it("falls back to a fixed Darija greeting when only tool talk remains", () => {
+		expect(cleanCasualReply("Zapier راهو مربوط. تحب نستعمل Gmail؟", "واش راك")).toBe("لاباس الحمد لله، وانت واش راك؟");
+		expect(cleanCasualReply("1. Zapier\n2. Gmail", "hello")).toBe("I'm good, thanks. How are you?");
+		expect(defaultGreeting("salut ça va")).toBe("Ça va bien, merci. Et toi ?");
+	});
+	it("keeps a natural reply unchanged", () => {
+		expect(cleanCasualReply("لاباس الحمد لله، وانت واش راك؟", "واش راك")).toBe("لاباس الحمد لله، وانت واش راك؟");
+	});
+	it("normalizes Persian letters and zero-width marks", async () => {
+		const { isSmallTalk } = await import("../worker/agents/smalltalk");
+		expect(isSmallTalk("\u200fواش راک")).toBe(true);
+	});
+});

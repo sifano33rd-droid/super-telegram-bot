@@ -204,3 +204,20 @@ describe("greetings and casual chat (regression)", () => {
 		expect(sys).toContain("Do not suggest tools, apps or integrations");
 	});
 });
+
+
+describe("greetings ignore old history and survive model failure", () => {
+	it("does not send earlier messages (e.g. a past Zapier menu) with a greeting", async () => {
+		const t = setup([{ content: "لاباس الحمد لله، وانت؟" }]);
+		await (t.db as unknown as D1Database).prepare("INSERT INTO messages (role, content, created_at) VALUES ('assistant', '1. Zapier 2. Gmail 3. Sheets', 1)").run();
+		await t.say("واش راك");
+		const msgs = t.modelBodies[0].messages as Array<{ role: string; content: string }>;
+		expect(msgs.map((m) => m.role)).toEqual(["system", "user"]);
+		expect(JSON.stringify(msgs)).not.toContain("1. Zapier 2. Gmail");
+	});
+	it("strips a Zapier menu the model still produces", async () => {
+		const t = setup([{ content: "لاباس\n1. نشوف Gmail عن طريق Zapier\n2. نزيد سطر في Sheets" }]);
+		await t.say("واش راك");
+		expect(t.texts().at(-1)).toBe("لاباس");
+	});
+});
