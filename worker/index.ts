@@ -1,6 +1,11 @@
 // Export the Workflow and Durable Object classes
 export { MyWorkflow } from "./workflow";
 export { WorkflowStatusDO } from "./durable-object";
+export { AgentWorkflow } from "./agent-workflow";
+import { handleTelegramWebhook } from "./bot/handler";
+import { cfSmtpConnect } from "./email/cf-socket";
+import { handleSetup } from "./bot/setup";
+import type { BotEnv } from "./bot/env";
 
 /**
  * Main Worker fetch handler
@@ -12,8 +17,19 @@ export { WorkflowStatusDO } from "./durable-object";
  * - GET /ws - WebSocket connection for real-time updates
  */
 export default {
-	async fetch(request: Request, env: Env): Promise<Response> {
+	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
 		const url = new URL(request.url);
+
+		// Telegram multi-agent bot (added). Existing demo routes below are unchanged.
+		if (url.pathname === "/telegram/webhook") {
+			return handleTelegramWebhook(request, env as unknown as BotEnv, ctx, undefined, { smtpConnect: cfSmtpConnect });
+		}
+		if (url.pathname === "/setup") {
+			return handleSetup(request, env as unknown as BotEnv);
+		}
+		if (url.pathname === "/health") {
+			return Response.json({ ok: true, service: "super-telegram-bot" });
+		}
 
 		// API: Start a new workflow instance
 		if (url.pathname === "/api/workflow/start" && request.method === "POST") {

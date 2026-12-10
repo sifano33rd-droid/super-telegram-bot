@@ -9,7 +9,8 @@
 	"compatibility_date": "2025-10-08",
 	"assets": {
 		"directory": "./dist",
-		"not_found_handling": "single-page-application"
+		"not_found_handling": "single-page-application",
+		"run_worker_first": ["/telegram/*", "/health", "/setup", "/api/*", "/ws"]
 	},
 	"observability": {
 		"enabled": true
@@ -24,6 +25,12 @@
 			"name": "my-workflow",
 			"binding": "MY_WORKFLOW",
 			"class_name": "MyWorkflow"
+		},
+		{
+			/** Phase 2: one durable run per /run job (plan, parallel agents, verification). */
+			"name": "agent-workflow",
+			"binding": "AGENT_WORKFLOW",
+			"class_name": "AgentWorkflow"
 		}
 	],
 	/**
@@ -49,5 +56,44 @@
 			"new_sqlite_classes": ["WorkflowStatusDO"]
 		}
 	],
-	"upload_source_maps": true
+	"upload_source_maps": true,
+	/**
+	 * Telegram multi-agent bot (added)
+	 * D1: create the database in Cloudflare Dashboard (Storage & Databases > D1) named "sifano-agent-db",
+	 * then paste its Database ID below. See README.ar.md.
+	 */
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "sifano-agent-db",
+			"migrations_dir": "migrations"
+		}
+	],
+	/** Workers AI: free daily allowance, used as the last fallback model. */
+	"ai": {
+		"binding": "AI"
+	},
+	/** Non-secret settings. Secrets (tokens, API keys) go in Cloudflare Secrets, never here. */
+	"vars": {
+		"AI_PROVIDER_ORDER": "gemini,groq,custom,workers-ai",
+		"GEMINI_MODEL": "gemini-2.5-flash",
+		"GROQ_MODEL": "llama-3.3-70b-versatile",
+		"WORKERS_AI_MODEL": "@cf/meta/llama-3.1-8b-instruct",
+		"RATE_LIMIT_PER_MINUTE": "20",
+		/** Phase 3 web research. Add ",duckduckgo" for a keyless best-effort fallback. */
+		"SEARCH_PROVIDER_ORDER": "tavily,gemini,brave",
+		"WEB_RESEARCH": "on",
+		"JINA_READER": "off",
+		"OWNER_EMAIL": "sifano33rd@gmail.com",
+		/** Phase 4: email sending (GMAIL_ADDRESS and GMAIL_APP_PASSWORD are Secrets), media models, MCP. */
+		"EMAIL_FROM_NAME": "Seif Eddine Merabet",
+		"EMAIL_DAILY_LIMIT": "20",
+		"SMTP_HOST": "smtp.gmail.com",
+		"SMTP_PORT": "465",
+		"GROQ_WHISPER_MODEL": "whisper-large-v3-turbo",
+		"GROQ_VISION_MODEL": "meta-llama/llama-4-scout-17b-16e-instruct",
+		"WORKERS_AI_WHISPER_MODEL": "@cf/openai/whisper-large-v3-turbo",
+		/** Example: [{"name":"zapier","url":"https://mcp.zapier.com/api/mcp/mcp","token_secret":"MCP_TOKEN_ZAPIER"}] */
+		"MCP_SERVERS": "[]"
+	}
 }
