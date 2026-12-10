@@ -1,4 +1,4 @@
-# بوت الوكلاء الذكي (Sifano Agent Bot) - المرحلة 1 و 2
+# بوت الوكلاء الذكي (Sifano Agent Bot) - المراحل 1، 2 و 3
 
 نظام وكلاء ذكاء اصطناعي يخدم عبر Telegram (البوت: @Sifanoagentbot)، مستضاف على Cloudflare Workers، والذاكرة في Cloudflare D1.
 
@@ -24,8 +24,27 @@
 - `/cancel رقم` يوقف المهمة، و`/runs` يوريك كل المهام الكبيرة وحالتها.
 - نفس الطلب في أقل من 10 دقايق ما يتعاودش.
 
+## واش زاد في المرحلة 3 (بحث حقيقي في الأنترنت)
+- `/job` و `/research` و `/business` يبحثو في الأنترنت ويقراو الصفحات قبل ما يجاوبو، ويخدمو في Workflow (ما يحبسوش حتى لو طال البحث).
+- مزودي البحث بالترتيب (كي يكمل واحد يروح للآخر):
+  1. Tavily: مجاني 1000 بحث في الشهر، بلا بطاقة بنكية.
+  2. Gemini (Grounding with Google Search): نفس مفتاح Gemini، فيه حصة مجانية يومية.
+  3. Brave: فيه 5 دولار مجانية في الشهر بصح يطلب بطاقة بنكية (اختياري).
+  4. DuckDuckGo بلا مفتاح: اختياري وماشي مضمون (زيد `,duckduckgo` في `SEARCH_PROVIDER_ORDER`).
+- كل جواب ينتهي بـ "المصادر:" فيها الروابط الحقيقية للصفحات اللي تقراو، وكل معلومة عندها رقم المصدر تاعها مثل [3].
+- *حماية ضد الإيميلات المخترعة (بلا AI، كود ثابت):*
+  - أي إيميل ماهوش مكتوب في صفحة تقراوها يتحذف تلقائيا.
+  - أي رابط ماهوش من موقع في المصادر يتحذف.
+  - الإيميل تاعك والإيميلات اللي تكتبهم انت في الطلب ما يتحذفوش.
+- `/contacted`: قائمة الإيميلات ولا المواقع اللي راسلتهم. الوكلاء يتجاهلوهم، وإذا طلعو يتعلمو "راسلتو من قبل".
+  - مثال: `/contacted add jobs@hotel.hr hotel2.it seasonal@alliance.co.nz`
+- نتائج البحث والصفحات تتحفظ 24 ساعة في D1 باش ما تضيعش الحصة المجانية في نفس البحث.
+- الحماية: البوت ما يقراش روابط داخلية (localhost، شبكات خاصة)، ويقرا غير صفحات HTML (ماشي PDF).
+
+> صراحة: البحث يجيب الصفحات اللي فيها الإيميل مكتوب برك. بزاف شركات ما تكتبش الإيميل وتخدم بالفورمولار، في هذي الحالة يعطيك رابط صفحة التوظيف. وحتى الإيميل الصحيح لازم تشوف بعينك الصفحة قبل ما تبعث.
+
 ## واش مازال (المراحل الجاية)
-- المرحلة 3: بحث حقيقي في الأنترنت للوظائف والبحث (مفتاح بحث مجاني)، وMCP للأدوات الخارجية.
+- المرحلة 4: الصور والرسائل الصوتية، وربط أدوات خارجية (MCP)، وإرسال الإيميلات بعد موافقتك.
 - المرحلة 4: الصور والرسائل الصوتية.
 
 > ملاحظة صريحة: في المرحلة 1 الوكلاء ما عندهمش أنترنت. ما يخترعوش إيميلات ولا روابط، ويقولولك وين تتحقق.
@@ -46,6 +65,7 @@
 | /runs رقم | تفاصيل مهمة والنتيجة تاعها |
 | /resume رقم | كمّل مهمة حبست ولا ناقصة |
 | /cancel رقم | وقف مهمة |
+| /contacted | اللي راسلتهم (add / del) |
 | /tasks | آخر 10 مهام |
 | /memory | عرض الذاكرة |
 | /memory add نص | زيد معلومة للذاكرة |
@@ -70,11 +90,14 @@ GitHub > المستودع > Settings > Danger Zone > Change visibility > Private
 1. في D1 افتح القاعدة `sifano-agent-db` > Console.
 2. انسخ كامل محتوى الملف `migrations/0001_init.sql` والصقو في الـ Console > Execute.
 3. من بعد دير نفس الحاجة بالملف `migrations/0002_jobs.sql` (جداول المرحلة 2).
+4. ومن بعد `migrations/0003_web.sql` (المرحلة 3). *مرة وحدة برك*: إذا عاودتو يعطيك خطأ "duplicate column"، ماشي مشكل.
 
 ### 4. المفاتيح المجانية (ما تبعثهم لحتى واحد)
 - Gemini: aistudio.google.com > Get API key.
 - Groq: console.groq.com > API Keys > Create.
 - واحد منهم يكفي، الزوج خير (إذا كمل واحد يخدم الثاني).
+- Tavily (للبحث): app.tavily.com > سجل > API Keys. مجاني، بلا بطاقة.
+- مفتاح Gemini يخدم زادة للبحث (Google Search)، حتى بلا Tavily.
 
 ### 5. الأسرار (Secrets) في Cloudflare
 Workers & Pages > `super-telegram-bot` > Settings > Variables and Secrets > Add > النوع **Secret**:
@@ -86,6 +109,8 @@ Workers & Pages > `super-telegram-bot` > Settings > Variables and Secrets > Add 
 | ALLOWED_USER_ID | الرقم تاعك من @userinfobot |
 | GEMINI_API_KEY | مفتاح Gemini |
 | GROQ_API_KEY | مفتاح Groq |
+| TAVILY_API_KEY | مفتاح Tavily (للبحث) |
+| BRAVE_API_KEY | اختياري: مفتاح Brave |
 
 اختياري (مزود آخر متوافق مع OpenAI، مثلا OpenRouter): `OPENAI_COMPAT_BASE_URL` و `OPENAI_COMPAT_API_KEY` و `OPENAI_COMPAT_MODEL`.
 
@@ -114,6 +139,8 @@ https://api.telegram.org/botTOKEN/setWebhook?url=https://super-telegram-bot.YOUR
 5. ابعث `/job reception في كرواتيا`.
 6. ابعث `/run لقالي وظائف reception في كرواتيا، اكتبلي إيميل تقديم بالإنجليزية، وعطيني 3 أفكار فيديو للحانوت`
    لازم توصلك الخطة، ومن بعد رسائل التقدم، ومن بعد النتيجة النهائية.
+7. ابعث `/status` وشوف "البحث في الأنترنت: tavily > gemini".
+8. ابعث `/job فنادق في كرواتيا تشغل أجانب في الاستقبال 2027` ولازم يجي الجواب مع "المصادر:" والروابط.
 
 ## إذا ما خدمش
 | المشكل | الحل |
@@ -125,6 +152,8 @@ https://api.telegram.org/botTOKEN/setWebhook?url=https://super-telegram-bot.YOUR
 | ما يجاوبك حتى بكلمة وانت مصرح | ALLOWED_USER_ID غالط |
 | خطأ D1 | ما صنعتش الجداول (الخطوة 3) أو الـ Database ID غالط |
 | `/run` يقول "بديت" وما يجي والو | شوف Workers & Pages > Workflows > agent-workflow وشوف الخطوة اللي فشلت. من بعد `/resume رقم` |
+| الجواب فيه "بلا بحث في الأنترنت" | ما زدتش TAVILY_API_KEY ولا GEMINI_API_KEY، ولا WEB_RESEARCH = off |
+| "البحث ما جاب حتى نتيجة" | الحصة المجانية كملت ولا البحث صعيب. شوف `/status` وعاود بكلمات أوضح |
 | المهمة "كملت ناقصة" | مزود AI كمل الحد المجاني. استنى شوية وابعث `/resume رقم` |
 
 السجلات: Workers & Pages > super-telegram-bot > Logs (ما فيهاش أسرار).
@@ -135,6 +164,8 @@ https://api.telegram.org/botTOKEN/setWebhook?url=https://super-telegram-bot.YOUR
 - Gemini وGroq المجانيين: حد في الدقيقة واليوم. كي يكمل، النظام يبدل وحدو للمزود الجاي.
 - Workers AI: حصة يومية مجانية صغيرة، يستعمل كآخر حل.
 - Workflows: موجود في الخطة المجانية تاع Workers بحدود (عدد الخطوات والتشغيلات). تحقق من الحدود الحالية في developers.cloudflare.com/workflows.
+- Tavily المجاني: 1000 بحث في الشهر. كل `/job` ولا `/research` ياكل من 1 حتى 3 بحوث (ومن الكاش ما ياكل والو).
+- Gemini Search المجاني: حصة يومية على Flash (تحقق في ai.google.dev/pricing).
 - كل `/run` ياكل بين 3 و 6 طلبات AI (خطة + جزء لكل وكيل + مدقق). استعملو للطلبات الكبيرة، والطلبات الصغيرة ابعثها بالأوامر العادية.
 
 ## للمطور
@@ -152,6 +183,10 @@ npm run build && npx wrangler deploy --dry-run
 - `worker/agents/pipeline.ts` : خطة > وكلاء بالتوازي > مدقق > إرسال (كل خطوة تتعاود بلا تكرار)
 - `worker/agent-workflow.ts` : الـ Cloudflare Workflow اللي يشغّل كل مهمة
 - `worker/db/jobs.ts` : جداول المهام الكبيرة والأجزاء
+- `worker/tools/web.ts` : البحث (Tavily, Gemini, Brave, DuckDuckGo) وقراية الصفحات بأمان واستخراج الإيميلات
+- `worker/tools/research.ts` : أسئلة البحث، الأدلة، وحذف الإيميلات والروابط اللي ماشي من المصادر
+- `worker/agents/tooled.ts` : تشغيل الوكيل مع أدواتو
+- `worker/db/contacted.ts` : قائمة اللي راسلتهم
 - `worker/db/store.ts` : الوصول لـ D1
-- `migrations/0001_init.sql` و `0002_jobs.sql` : الجداول
+- `migrations/0001_init.sql` و `0002_jobs.sql` و `0003_web.sql` : الجداول
 - `test-unit/` : الاختبارات

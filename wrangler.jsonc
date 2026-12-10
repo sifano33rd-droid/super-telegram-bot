@@ -80,6 +80,11 @@
 		"GEMINI_MODEL": "gemini-2.5-flash",
 		"GROQ_MODEL": "llama-3.3-70b-versatile",
 		"WORKERS_AI_MODEL": "@cf/meta/llama-3.1-8b-instruct",
-		"RATE_LIMIT_PER_MINUTE": "20"
+		"RATE_LIMIT_PER_MINUTE": "20",
+		/** Phase 3 web research. Add ",duckduckgo" for a keyless best-effort fallback. */
+		"SEARCH_PROVIDER_ORDER": "tavily,gemini,brave",
+		"WEB_RESEARCH": "on",
+		"JINA_READER": "off",
+		"OWNER_EMAIL": "sifano33rd@gmail.com"
 	}
 }

@@ -7,6 +7,9 @@
 import { AGENTS, type AgentId } from "./registry";
 import { parsePlan, PLANNER_SYSTEM, type PlannedSubtask } from "./planner";
 import { callModel, runAgent } from "../bot/agent-runner";
+import { runAgentTooled } from "./tooled";
+import { listContacted } from "../db/contacted";
+import { emailsIn, enforceGrounding, formatSources, type SourceRef } from "../tools/research";
 import * as jobs from "../db/jobs";
 import { sendText } from "../bot/telegram";
 import type { BotEnv } from "../bot/env";
@@ -41,7 +44,12 @@ interface PlanStepResult {
 	state: "ok" | "missing" | "cancelled";
 	subtasks: PlannedSubtask[];
 	fallback: boolean;
+	mode?: string;
 }
+
+const SOURCES_HEADER = "\n\nالمصادر:\n";
+/** Result text without the appended sources list (the verifier gets the facts, we re-append the list). */
+const withoutSources = (s: string) => s.split(SOURCES_HEADER)[0];
 
 export async function runJobPipeline(env: BotEnv, jobId: number, step: StepRunner, deps: PipelineDeps = {}): Promise<PipelineResult> {
 	const f = deps.fetchImpl;
@@ -55,14 +63,14 @@ export async function runJobPipeline(env: BotEnv, jobId: number, step: StepRunne
 			if (job.status === "cancelled") return { state: "cancelled", subtasks: [], fallback: false };
 			const existing = await jobs.listSubtasks(env.DB, jobId);
 			if (job.plan && existing.length) {
-				return { state: "ok", subtasks: existing.map((s) => ({ agent: s.agent as AgentId, task: s.input })), fallback: false };
+				return { state: "ok", subtasks: existing.map((s) => ({ agent: s.agent as AgentId, task: s.input })), fallback: false, mode: job.mode };
 			}
 			await jobs.updateJob(env.DB, jobId, { status: "planning" });
 			const res = await callModel(env, PLANNER_SYSTEM, job.request, { maxTokens: 800, temperature: 0.2, fetchImpl: f });
 			const parsed = parsePlan(res.text, job.request);
 			await jobs.insertSubtasks(env.DB, jobId, parsed.subtasks);
 			await jobs.updateJob(env.DB, jobId, { status: "running", plan: JSON.stringify(parsed) });
-			return { state: "ok", subtasks: parsed.subtasks, fallback: parsed.fallback };
+			return { state: "ok", subtasks: parsed.subtasks, fallback: parsed.fallback, mode: job.mode };
 		});
 	} catch (err) {
 		await jobs.updateJob(env.DB, jobId, { status: "failed", error: `plan: ${errMsg(err)}` });
@@ -72,11 +80,16 @@ export async function runJobPipeline(env: BotEnv, jobId: number, step: StepRunne
 	}
 	if (plan.state !== "ok") return { jobId, status: plan.state };
 	const total = plan.subtasks.length;
+	const direct = plan.mode === "direct";
 
 	// 2. Tell the user the plan (once).
 	await step("notify-plan", async () => {
 		const job = await jobs.getJob(env.DB, jobId);
 		if (!job || job.notified & jobs.NOTIFIED_PLAN) return true;
+		if (direct) {
+			await jobs.markNotified(env.DB, jobId, jobs.NOTIFIED_PLAN);
+			return true;
+		}
 		const lines = plan.subtasks.map((s, i) => `${i + 1}) ${agentName(s.agent)}: ${clip(s.task, 140)}`).join("\n");
 		const head = total > 1 ? `المشرف قسم المهمة #${jobId} لـ ${total} أجزاء، يخدمو في نفس الوقت:` : `المهمة #${jobId} راحت لوكيل واحد:`;
 		await notify(env, job.chat_id, `${head}\n${lines}\n\nمن بعد المدقق يراجع ويجمع النتيجة.`, f);
@@ -96,8 +109,17 @@ export async function runJobPipeline(env: BotEnv, jobId: number, step: StepRunne
 				await jobs.updateSubtask(env.DB, jobId, idx, { status: "running" });
 				try {
 					const input = `The user's full request (for context): "${clip(job.request, 1500)}"\n\nYOUR PART (do only this): ${row.input}`;
-					const res = await runAgent(env, row.agent as AgentId, input, { fetchImpl: f });
-					await jobs.updateSubtask(env.DB, jobId, idx, { status: "done", result: res.text, provider: res.provider });
+					const res = await runAgentTooled(env, row.agent as AgentId, direct ? row.input : input, {
+						fetchImpl: f,
+						task: row.input,
+						sourceStart: idx * 10 + 1,
+					});
+					await jobs.updateSubtask(env.DB, jobId, idx, {
+						status: "done",
+						result: res.text,
+						provider: res.provider,
+						sources: JSON.stringify(res.sources),
+					});
 				} catch (err) {
 					await jobs.updateSubtask(env.DB, jobId, idx, { status: "failed", error: errMsg(err) });
 					throw err; // let the Workflow retry this step
@@ -119,6 +141,12 @@ export async function runJobPipeline(env: BotEnv, jobId: number, step: StepRunne
 		const subs = await jobs.listSubtasks(env.DB, jobId);
 		const done = subs.filter((s) => s.status === "done" && s.result);
 		const notDone = subs.filter((s) => !(s.status === "done" && s.result));
+		if (job.mode === "direct") {
+			const text = done[0]?.result ?? `ما قدرتش نكمل المهمة #${jobId}: مزودي AI ما جاوبوش ولا كمل الحد المجاني. عاود بـ /resume ${jobId} من بعد شوية.`;
+			const status = done.length ? "done" : "failed";
+			await jobs.updateJob(env.DB, jobId, { status, final: text, error: done.length ? null : "agent failed" });
+			return { status, text };
+		}
 		if (!done.length) {
 			const text = `ما قدرتش نكمل المهمة #${jobId}: حتى جزء ما خدمش (مزودي AI ما جاوبوش ولا كمل الحد المجاني). عاود بـ /resume ${jobId} من بعد شوية.`;
 			await jobs.updateJob(env.DB, jobId, { status: "failed", final: text, error: "all sub-tasks failed" });
@@ -126,7 +154,7 @@ export async function runJobPipeline(env: BotEnv, jobId: number, step: StepRunne
 		}
 		await jobs.updateJob(env.DB, jobId, { status: "verifying" });
 		const report = done
-			.map((s) => `### Part ${s.idx + 1} - ${AGENTS[s.agent as AgentId]?.nameEn ?? s.agent}\nTask: ${s.input}\nResult:\n${clip(s.result ?? "", MAX_RESULT_CHARS)}`)
+			.map((s) => `### Part ${s.idx + 1} - ${AGENTS[s.agent as AgentId]?.nameEn ?? s.agent}\nTask: ${s.input}\nResult:\n${clip(withoutSources(s.result ?? ""), MAX_RESULT_CHARS)}`)
 			.join("\n\n");
 		const missing = notDone.length ? `\n\nParts that did NOT finish (mention them briefly): ${notDone.map((s) => s.input).join(" | ")}` : "";
 		let text: string;
@@ -136,9 +164,21 @@ export async function runJobPipeline(env: BotEnv, jobId: number, step: StepRunne
 		} catch {
 			verified = false;
 			text =
-				done.map((s) => `${agentName(s.agent)}:\n${s.result}`).join("\n\n") +
+				done.map((s) => `${agentName(s.agent)}:\n${withoutSources(s.result ?? "")}`).join("\n\n") +
 				"\n\n(ملاحظة: المدقق ما قدرش يراجع هذي المرة. تحقق بروحك من الأرقام والروابط والإيميلات.)";
 		}
+		// Deterministic check of the combined answer against everything the agents really found.
+		const sources: SourceRef[] = done.flatMap((s) => {
+			try {
+				return JSON.parse(s.sources ?? "[]") as SourceRef[];
+			} catch {
+				return [];
+			}
+		});
+		const contacted = await listContacted(env.DB);
+		const allowEmails = [...done.flatMap((s) => emailsIn(s.result ?? "")), ...emailsIn(job.request), ...(env.OWNER_EMAIL ? [env.OWNER_EMAIL] : [])];
+		text = enforceGrounding(text, sources, { contacted, allowEmails, checkLinks: sources.length > 0 }).text;
+		text += formatSources(sources);
 		if (notDone.length) text += `\n\nأجزاء ما كملتش: ${notDone.map((s) => agentName(s.agent)).join("، ")}. كملهم بـ /resume ${jobId}`;
 		const status = notDone.length ? "partial" : "done";
 		await jobs.updateJob(env.DB, jobId, { status, final: text, error: verified ? null : "verifier unavailable" });

@@ -6,6 +6,9 @@ import type { BotEnv } from "./env";
 import { runAgent } from "./agent-runner";
 import { hashText } from "./util";
 import * as jobs from "../db/jobs";
+import { addContacted, deleteContacted, listContacted } from "../db/contacted";
+import { runAgentTooled } from "../agents/tooled";
+import { searchProviders } from "../tools/web";
 
 export const HELP_TEXT = [
 	"الأوامر / Commands:",
@@ -20,6 +23,7 @@ export const HELP_TEXT = [
 	"/runs - المهام الكبيرة | /runs <رقم> - تفاصيل ونتيجة",
 	"/resume <رقم> - كمّل مهمة حبست (الأجزاء اللي كملت ما تتعاودش)",
 	"/cancel <رقم> - وقف مهمة",
+	"/contacted - اللي راسلتهم | /contacted add <إيميلات ولا مواقع> | /contacted del <واحد>",
 	"/tasks - آخر المهام",
 	"/memory - الذاكرة | /memory add <نص> | /memory del <رقم>",
 	"/status - حالة النظام",
@@ -82,6 +86,7 @@ export async function handleCommand(cmd: string, args: string, ctx: CommandConte
 				`المهام: done ${counts.done ?? 0}, failed ${counts.failed ?? 0}, running ${counts.running ?? 0}, queued ${counts.queued ?? 0}`,
 				`المهام الكبيرة (/run): done ${jc.done ?? 0}, partial ${jc.partial ?? 0}, failed ${jc.failed ?? 0}, running ${(jc.running ?? 0) + (jc.planning ?? 0) + (jc.verifying ?? 0) + (jc.queued ?? 0)}`,
 				`Workflows: ${env.AGENT_WORKFLOW ? "مربوط" : "ماهوش مربوط"}`,
+				`البحث في الأنترنت: ${env.WEB_RESEARCH === "off" ? "مطفي" : searchProviders(env).join(" > ") || "ما كاين حتى مزود. زيد TAVILY_API_KEY ولا GEMINI_API_KEY"}`,
 				"قاعدة البيانات: تخدم",
 			].join("\n");
 		}
@@ -111,6 +116,8 @@ export async function handleCommand(cmd: string, args: string, ctx: CommandConte
 		}
 		case "run":
 			return runCommand(args, ctx);
+		case "contacted":
+			return contactedCommand(args, ctx);
 		case "runs":
 			return runsCommand(args, ctx);
 		case "resume":
@@ -121,6 +128,10 @@ export async function handleCommand(cmd: string, args: string, ctx: CommandConte
 			const agentId = COMMAND_TO_AGENT[cmd];
 			if (!agentId) return `ما نعرفش هذا الأمر: /${cmd}\n\n${HELP_TEXT}`;
 			if (!args) return USAGE[cmd] ?? HELP_TEXT;
+			// Web agents search the internet: run them as a durable one-agent job (can take > 30s).
+			if (AGENTS[agentId].web && env.AGENT_WORKFLOW && ctx.chatId != null && env.WEB_RESEARCH !== "off" && searchProviders(env).length) {
+				return directWebJob(agentId, args, ctx);
+			}
 			return runTask(agentId, args, ctx);
 		}
 	}
@@ -138,7 +149,10 @@ export async function runTask(agentId: keyof typeof AGENTS, input: string, ctx: 
 	}
 	await store.updateTask(env.DB, task.id, { status: "running" });
 	try {
-		const res = await runAgent(env, agentId, input, { withHistory: agentId === "supervisor", fetchImpl: ctx.fetchImpl });
+		const res =
+			agentId === "supervisor"
+				? await runAgent(env, agentId, input, { withHistory: true, fetchImpl: ctx.fetchImpl })
+				: await runAgentTooled(env, agentId, input, { fetchImpl: ctx.fetchImpl });
 		await store.updateTask(env.DB, task.id, { status: "done", result: res.text, provider: res.provider });
 		return res.text;
 	} catch (err) {
@@ -261,4 +275,40 @@ async function cancelCommand(args: string, ctx: CommandContext): Promise<string>
 		}
 	}
 	return `توقفت المهمة #${id}. تقدر تكملها من بعد بـ /resume ${id}`;
+}
+
+// ---------------- Phase 3: web research ----------------
+
+async function directWebJob(agentId: keyof typeof AGENTS, args: string, ctx: CommandContext): Promise<string> {
+	const { env } = ctx;
+	const input = args.slice(0, 4000);
+	const { job, existing } = await jobs.createJob(env.DB, ctx.chatId!, input, { mode: "direct", dedupeBasis: `${agentId}:${input}` });
+	if (existing) {
+		if (job.final) return `(نفس الطلب تدار قبل شوية، هذي النتيجة #${job.id})\n\n${job.final}`;
+		return `نفس الطلب راهو يتخدم (#${job.id}). النتيجة تجيك هنا.`;
+	}
+	await jobs.insertSubtasks(env.DB, job.id, [{ agent: agentId, task: input }]);
+	await jobs.updateJob(env.DB, job.id, { status: "running", plan: JSON.stringify({ direct: agentId }) });
+	const reply = await startJobWorkflow(env, job.id);
+	if (!reply.startsWith("بديت")) return reply;
+	return `${AGENTS[agentId].nameAr} راهو يبحث في الأنترنت ويقرا الصفحات (#${job.id}). النتيجة مع المصادر تجيك هنا خلال دقيقة تقريبا.`;
+}
+
+async function contactedCommand(args: string, ctx: CommandContext): Promise<string> {
+	const { env } = ctx;
+	const [sub, ...rest] = args.split(/\s+/);
+	const text = rest.join(" ").trim();
+	if (sub === "add" || sub === "زيد") {
+		const items = text.split(/[\s,;]+/).filter(Boolean);
+		if (!items.length) return "مثال: /contacted add jobs@hotel.hr hotel2.com";
+		const n = await addContacted(env.DB, items);
+		return n ? `تزادو ${n}. الوكلاء ما يقترحوهمش مرة أخرى.` : "ما فهمتش: اكتب إيميلات ولا أسماء مواقع (مثلا hotel.hr).";
+	}
+	if (sub === "del" || sub === "نحي") {
+		if (!text) return "مثال: /contacted del jobs@hotel.hr";
+		return (await deleteContacted(env.DB, text)) ? "تنحى." : "ما لقيتوش.";
+	}
+	const list = await listContacted(env.DB, 100);
+	if (!list.length) return "القائمة فارغة. زيد اللي راسلتهم بـ: /contacted add <إيميلات ولا مواقع>";
+	return `اللي راسلتهم (${list.length}${list.length === 100 ? "+" : ""}):\n` + list.join("\n");
 }

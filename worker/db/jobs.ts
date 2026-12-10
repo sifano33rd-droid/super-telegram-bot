@@ -16,6 +16,8 @@ export interface JobRow {
 	runs: number;
 	notified: number;
 	dedupe_key: string | null;
+	/** 'run' = Supervisor plan + verifier; 'direct' = one agent command (/job, /research, /business). */
+	mode: string;
 	created_at: number;
 	updated_at: number;
 }
@@ -36,6 +38,8 @@ export interface SubtaskRow {
 	error: string | null;
 	provider: string | null;
 	attempts: number;
+	/** JSON SourceRef[] from web research. */
+	sources: string | null;
 	created_at: number;
 	updated_at: number;
 }
@@ -52,16 +56,22 @@ export async function getJob(db: D1Database, id: number): Promise<JobRow | null>
 }
 
 /** Create a job unless the same request was submitted in the last 10 minutes and is not failed/cancelled. */
-export async function createJob(db: D1Database, chatId: number, request: string): Promise<{ job: JobRow; existing: boolean }> {
+export async function createJob(
+	db: D1Database,
+	chatId: number,
+	request: string,
+	opts: { mode?: "run" | "direct"; dedupeBasis?: string } = {},
+): Promise<{ job: JobRow; existing: boolean }> {
 	const bucket = Math.floor(now() / (10 * 60 * 1000));
-	const key = `${hashText(request.trim().toLowerCase())}:${bucket}`;
+	const mode = opts.mode ?? "run";
+	const key = `${mode}:${hashText((opts.dedupeBasis ?? request).trim().toLowerCase())}:${bucket}`;
 	const ex = await db.prepare("SELECT * FROM jobs WHERE dedupe_key = ?").bind(key).first<JobRow>();
 	if (ex && ex.status !== "failed" && ex.status !== "cancelled") return { job: ex, existing: true };
 	if (ex) await db.prepare("UPDATE jobs SET dedupe_key = NULL WHERE id = ?").bind(ex.id).run();
 	const t = now();
 	const r = await db
-		.prepare("INSERT INTO jobs (chat_id, request, status, dedupe_key, created_at, updated_at) VALUES (?, ?, 'queued', ?, ?, ?)")
-		.bind(chatId, request, key, t, t)
+		.prepare("INSERT INTO jobs (chat_id, request, status, dedupe_key, mode, created_at, updated_at) VALUES (?, ?, 'queued', ?, ?, ?, ?)")
+		.bind(chatId, request, key, mode, t, t)
 		.run();
 	const job = await getJob(db, Number(r.meta?.last_row_id ?? 0));
 	return { job: job as JobRow, existing: false };
@@ -132,14 +142,14 @@ export async function updateSubtask(
 	db: D1Database,
 	jobId: number,
 	idx: number,
-	fields: { status: SubtaskStatus; result?: string | null; error?: string | null; provider?: string | null },
+	fields: { status: SubtaskStatus; result?: string | null; error?: string | null; provider?: string | null; sources?: string | null },
 ): Promise<void> {
 	await db
 		.prepare(
-			"UPDATE subtasks SET status = ?, result = COALESCE(?, result), error = ?, provider = COALESCE(?, provider), " +
+			"UPDATE subtasks SET status = ?, result = COALESCE(?, result), error = ?, provider = COALESCE(?, provider), sources = COALESCE(?, sources), " +
 				"attempts = attempts + CASE WHEN ? = 'running' THEN 1 ELSE 0 END, updated_at = ? WHERE job_id = ? AND idx = ?",
 		)
-		.bind(fields.status, fields.result ?? null, fields.error ?? null, fields.provider ?? null, fields.status, now(), jobId, idx)
+		.bind(fields.status, fields.result ?? null, fields.error ?? null, fields.provider ?? null, fields.sources ?? null, fields.status, now(), jobId, idx)
 		.run();
 }
 

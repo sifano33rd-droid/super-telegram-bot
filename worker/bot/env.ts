@@ -15,6 +15,13 @@ export interface BotEnv {
 	GROQ_MODEL?: string;
 	WORKERS_AI_MODEL?: string;
 	RATE_LIMIT_PER_MINUTE?: string;
+	/** Phase 3: web research. Keys are Secrets; the rest are vars. */
+	TAVILY_API_KEY?: string;
+	BRAVE_API_KEY?: string;
+	SEARCH_PROVIDER_ORDER?: string;
+	WEB_RESEARCH?: string;
+	JINA_READER?: string;
+	OWNER_EMAIL?: string;
 	/** Phase 2: Cloudflare Workflow that runs multi-agent jobs (binding from wrangler.jsonc). */
 	AGENT_WORKFLOW?: AgentWorkflowBinding;
 }
