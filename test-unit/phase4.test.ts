@@ -199,10 +199,13 @@ describe("voice, images and CV", () => {
 		const t = setup();
 		t.files["d1"] = { path: "documents/cv.pdf", bytes: new Uint8Array([37, 80, 68, 70]) };
 		await t.msg({ document: { file_id: "d1", file_name: "SeifoCV.pdf", mime_type: "application/pdf", file_size: 4 }, caption: "/cv en" });
-		expect(t.texts().at(-1)).toContain("تحفظ الـ CV (en)");
+		expect(t.texts().at(-1)).toContain("تحفظ الـ CV الإنجليزي");
 		expect((await outbox.getCvFor(t.env.DB, "en"))?.filename).toBe("SeifoCV.pdf");
-		await t.msg({ document: { file_id: "d1", file_name: "x.pdf", mime_type: "application/pdf", file_size: 4 } });
-		expect(t.texts().at(-1)).toContain("/cv en");
+		await t.msg({ document: { file_id: "d1", file_name: "SeifoCV-FR.pdf", mime_type: "application/pdf", file_size: 4 } });
+		expect(t.texts().at(-1)).toContain("تحفظ الـ CV الفرنسي");
+		expect((await outbox.getCvFor(t.env.DB, "fr"))?.filename).toBe("SeifoCV-FR.pdf");
+		await t.msg({ document: { file_id: "d1", file_name: "x.docx", mime_type: "application/msword", file_size: 4 } });
+		expect(t.texts().at(-1)).toContain("PDF");
 	});
 });
 

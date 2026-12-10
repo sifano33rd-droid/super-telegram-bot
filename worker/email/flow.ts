@@ -67,7 +67,7 @@ export async function preview(env: BotEnv, row: outbox.OutboxRow): Promise<Reply
 		"--------",
 		row.body,
 		"--------",
-		cv ? `CV: ${cv.filename} (${cv.lang})` : "CV: ما كاينش CV محفوظ. ابعث PDF للبوت واكتب معاه /cv en",
+		cv ? `CV: ${cv.filename} (${cv.lang})` : "CV: ما كاينش CV محفوظ. ابعث ملف PDF تاع الـ CV للبوت برك.",
 		...warnings,
 		"",
 		"ما يتبعث والو حتى تضغط على الزر. باش تبدل: ابعث /compose من جديد.",
@@ -119,7 +119,7 @@ export async function handleOutboxButton(env: BotEnv, data: string, connect: Smt
 	if ((await outbox.sentToday(env.DB)) >= dailyLimit(env)) return `وصلت الحد اليومي (${dailyLimit(env)} إيميل). هذا باش ما يتبلوكاش حساب Gmail. عاود غدوة.`;
 	const withCv = action === "cv";
 	const cv = withCv ? await outbox.getCvFor(env.DB, row.lang) : null;
-	if (withCv && !cv) return "ما كاينش CV محفوظ. ابعث PDF للبوت واكتب معاه /cv en";
+	if (withCv && !cv) return "ما كاينش CV محفوظ. ابعث ملف PDF تاع الـ CV للبوت برك.";
 	if (!(await outbox.claimForSending(env.DB, id, withCv))) return `المسودة #${id} راهي تتبعث ولا تبعثت.`;
 	if (zapier) {
 		try {

@@ -240,7 +240,7 @@ export async function processMessage(env: BotEnv, update: TgUpdate, fetchImpl?: 
 		if (msg.document) return await handleDocument(env, msg, f);
 		const text = (msg.text ?? msg.caption ?? "").trim();
 		if (!text) {
-			await sendText(token, chatId, "نفهم النص، الرسائل الصوتية، الصور، وملف PDF للـ CV (مع /cv en).", f);
+			await sendText(token, chatId, "نفهم النص، الرسائل الصوتية، الصور، وملف PDF تاع الـ CV.", f);
 			return;
 		}
 		const sk = /^\/setkey(?:@\w+)?(?:\s+([\s\S]*))?$/i.exec(text);
@@ -316,25 +316,21 @@ async function handleDocument(env: BotEnv, msg: TgMessage, f: typeof fetch): Pro
 	const token = env.TELEGRAM_BOT_TOKEN!;
 	const chatId = msg.chat.id;
 	const doc = msg.document!;
-	const m = /^\/cv(?:@\w+)?\s+(en|fr|de|it|es)\b/i.exec((msg.caption ?? "").trim());
-	if (!m) {
-		await sendText(token, chatId, "باش نحفظ الـ CV: ابعث ملف PDF واكتب في التعليق /cv en (ولا fr، de، it). الصور والصوت نقراهم عادي.", f);
-		return;
-	}
 	if (doc.mime_type !== "application/pdf") {
-		await sendText(token, chatId, "الـ CV لازم يكون PDF.", f);
+		await sendText(token, chatId, "نقرا الصور والصوت والنص. الـ CV ابعثو PDF.", f);
 		return;
 	}
+	const lang = cvLang(msg.caption ?? "", doc.file_name ?? "");
 	if ((doc.file_size ?? 0) > MAX_CV_BYTES) {
 		await sendText(token, chatId, `الـ CV كبير بزاف (الحد ${Math.round(MAX_CV_BYTES / 1024)} KB). صغّرو (Compress PDF) وعاود.`, f);
 		return;
 	}
 	try {
 		const { bytes } = await downloadTelegramFile(token, doc.file_id, MAX_CV_BYTES, f);
-		const lang = m[1].toLowerCase();
 		const name = (doc.file_name || `CV-${lang}.pdf`).replace(/[^\w.\- ]/g, "_").slice(0, 80);
 		await saveCv(env.DB, lang, name, "application/pdf", bytes);
-		await sendText(token, chatId, `تحفظ الـ CV (${lang}): ${name}. يتبعث مع الإيميلات كي تضغط "ابعث مع CV".`, f);
+		const other = lang === "fr" ? "بالإنجليزية" : "بالفرنسية";
+		await sendText(token, chatId, `تحفظ الـ CV ${lang === "fr" ? "الفرنسي" : lang === "en" ? "الإنجليزي" : `(${lang})`}: ${name}. يتبعث وحدو مع الإيميلات كي تضغط "ابعث مع CV". إذا عندك CV ${other}، ابعثو تاني.`, f);
 	} catch (err) {
 		const why = err instanceof FileTooLargeError ? "كبير بزاف." : "ما قدرتش نحمّلو.";
 		await sendText(token, chatId, `ما تحفظش الـ CV: ${why}`, f);
@@ -369,4 +365,18 @@ export async function processCallback(env: BotEnv, update: TgUpdate, fetchImpl?:
 			// ignore
 		}
 	}
+}
+
+/** Which CV this PDF is: from the caption or file name (FR/French/francais), English by default. */
+export function cvLang(caption: string, fileName: string): string {
+	const c = caption.trim().toLowerCase();
+	const tag = /\b(en|fr|de|it|es)\b/.exec(c)?.[1];
+	if (tag) return tag;
+	if (/فرنس|fran[cç]ais|french/.test(c)) return "fr";
+	if (/انجليز|إنجليز|english|anglais/.test(c)) return "en";
+	const n = fileName.toLowerCase();
+	if (/(^|[^a-z])(fr|french|francais|français)([^a-z]|$)/.test(n)) return "fr";
+	if (/(^|[^a-z])(de|deutsch|german)([^a-z]|$)/.test(n)) return "de";
+	if (/(^|[^a-z])(it|italiano|italian)([^a-z]|$)/.test(n)) return "it";
+	return "en";
 }

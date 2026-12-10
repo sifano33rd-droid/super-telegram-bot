@@ -142,3 +142,13 @@ describe("natural chat agent", () => {
 		expect(isReadOnlyTool("whatever", { readOnlyHint: true })).toBe(true);
 	});
 });
+
+describe("CV upload without commands", () => {
+	it("guesses the CV language", async () => {
+		const { cvLang } = await import("../worker/bot/handler");
+		expect(cvLang("", "SeifoCV.pdf")).toBe("en");
+		expect(cvLang("", "SeifoCV-FR.pdf")).toBe("fr");
+		expect(cvLang("هذا الفرنسي", "cv.pdf")).toBe("fr");
+		expect(cvLang("/cv de", "cv.pdf")).toBe("de");
+	});
+});

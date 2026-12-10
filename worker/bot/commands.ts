@@ -31,7 +31,7 @@ export const HELP_TEXT = [
 	"/contacted - اللي راسلتهم | /contacted add <إيميلات ولا مواقع> | /contacted del <واحد>",
 	"/compose <إيميل> <طلبك> - يكتب إيميل ويوريهولك، وما يتبعث حتى تضغط ابعث",
 	"/outbox - الإيميلات وحالتها | /outbox <رقم> - افتح وحدة",
-	"/cv - الـ CV المحفوظ (ابعث PDF مع /cv en ولا /cv fr)",
+	"/cv - الـ CV المحفوظ (ابعث ملف PDF للبوت برك)",
 	"/mcp - أدوات خارجية | /mcp add <اسم> <رابط> | /mcp tools <اسم> | /mcp call <اسم> <أداة> {json}",
 	"ابعث رسالة صوتية: نسمعها ونجاوب. ابعث صورة (مع سؤال ولا بلا): نقراها.",
 	"/setkey <اسم> <مفتاح> - زيد مفتاح (gemini، groq، tavily، gmail، gmailpass). الرسالة تتمسح وحدها",
@@ -137,7 +137,7 @@ export async function handleCommand(cmd: string, args: string, ctx: CommandConte
 		case "cv": {
 			const cvs = await listCvs(env.DB);
 			const list = cvs.length ? cvs.map((c) => `${c.lang}: ${c.filename} (${Math.round(c.size / 1024)} KB)`).join("\n") : "ما كاين حتى CV محفوظ.";
-			return `${list}\n\nباش تحفظ ولا تبدل: ابعث ملف PDF للبوت واكتب في التعليق /cv en (ولا fr، de، it).`;
+			return `${list}\n\nباش تحفظ ولا تبدل: ابعث ملف PDF للبوت برك. إذا اسم الملف فيه FR يتحفظ كـ CV فرنسي.`;
 		}
 		case "mcp":
 			return mcpCommand(args, ctx);
