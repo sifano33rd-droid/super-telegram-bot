@@ -3,6 +3,7 @@ export { MyWorkflow } from "./workflow";
 export { WorkflowStatusDO } from "./durable-object";
 export { AgentWorkflow } from "./agent-workflow";
 import { handleTelegramWebhook } from "./bot/handler";
+import { cfSmtpConnect } from "./email/cf-socket";
 import type { BotEnv } from "./bot/env";
 
 /**
@@ -20,7 +21,7 @@ export default {
 
 		// Telegram multi-agent bot (added). Existing demo routes below are unchanged.
 		if (url.pathname === "/telegram/webhook") {
-			return handleTelegramWebhook(request, env as unknown as BotEnv, ctx);
+			return handleTelegramWebhook(request, env as unknown as BotEnv, ctx, undefined, { smtpConnect: cfSmtpConnect });
 		}
 		if (url.pathname === "/health") {
 			return Response.json({ ok: true, service: "super-telegram-bot" });

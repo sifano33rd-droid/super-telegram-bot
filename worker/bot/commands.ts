@@ -9,6 +9,11 @@ import * as jobs from "../db/jobs";
 import { addContacted, deleteContacted, listContacted } from "../db/contacted";
 import { runAgentTooled } from "../agents/tooled";
 import { searchProviders } from "../tools/web";
+import { composeEmail, outboxCommand, type Reply } from "../email/flow";
+import { listCvs } from "../db/outbox";
+import { clientFor, loadMcpServers } from "../tools/mcp";
+
+export type CommandReply = string | Reply;
 
 export const HELP_TEXT = [
 	"الأوامر / Commands:",
@@ -24,6 +29,11 @@ export const HELP_TEXT = [
 	"/resume <رقم> - كمّل مهمة حبست (الأجزاء اللي كملت ما تتعاودش)",
 	"/cancel <رقم> - وقف مهمة",
 	"/contacted - اللي راسلتهم | /contacted add <إيميلات ولا مواقع> | /contacted del <واحد>",
+	"/compose <إيميل> <طلبك> - يكتب إيميل ويوريهولك، وما يتبعث حتى تضغط ابعث",
+	"/outbox - الإيميلات وحالتها | /outbox <رقم> - افتح وحدة",
+	"/cv - الـ CV المحفوظ (ابعث PDF مع /cv en ولا /cv fr)",
+	"/mcp - أدوات خارجية | /mcp tools <اسم> | /mcp call <اسم> <أداة> {json}",
+	"ابعث رسالة صوتية: نسمعها ونجاوب. ابعث صورة (مع سؤال ولا بلا): نقراها.",
 	"/tasks - آخر المهام",
 	"/memory - الذاكرة | /memory add <نص> | /memory del <رقم>",
 	"/status - حالة النظام",
@@ -51,7 +61,7 @@ function fmtTime(ms: number | null): string {
 	return ms ? new Date(ms).toISOString().replace("T", " ").slice(0, 16) + " UTC" : "-";
 }
 
-export async function handleCommand(cmd: string, args: string, ctx: CommandContext): Promise<string> {
+export async function handleCommand(cmd: string, args: string, ctx: CommandContext): Promise<CommandReply> {
 	const { env } = ctx;
 	switch (cmd) {
 		case "start":
@@ -86,6 +96,7 @@ export async function handleCommand(cmd: string, args: string, ctx: CommandConte
 				`المهام: done ${counts.done ?? 0}, failed ${counts.failed ?? 0}, running ${counts.running ?? 0}, queued ${counts.queued ?? 0}`,
 				`المهام الكبيرة (/run): done ${jc.done ?? 0}, partial ${jc.partial ?? 0}, failed ${jc.failed ?? 0}, running ${(jc.running ?? 0) + (jc.planning ?? 0) + (jc.verifying ?? 0) + (jc.queued ?? 0)}`,
 				`Workflows: ${env.AGENT_WORKFLOW ? "مربوط" : "ماهوش مربوط"}`,
+				`إرسال الإيميل: ${env.GMAIL_ADDRESS && env.GMAIL_APP_PASSWORD ? "مفعل" : "ماهوش مفعل"} | MCP: ${loadMcpServers(env.MCP_SERVERS).length} خادم`,
 				`البحث في الأنترنت: ${env.WEB_RESEARCH === "off" ? "مطفي" : searchProviders(env).join(" > ") || "ما كاين حتى مزود. زيد TAVILY_API_KEY ولا GEMINI_API_KEY"}`,
 				"قاعدة البيانات: تخدم",
 			].join("\n");
@@ -118,6 +129,17 @@ export async function handleCommand(cmd: string, args: string, ctx: CommandConte
 			return runCommand(args, ctx);
 		case "contacted":
 			return contactedCommand(args, ctx);
+		case "compose":
+			return composeEmail(env, args, ctx.fetchImpl);
+		case "outbox":
+			return outboxCommand(env, args);
+		case "cv": {
+			const cvs = await listCvs(env.DB);
+			const list = cvs.length ? cvs.map((c) => `${c.lang}: ${c.filename} (${Math.round(c.size / 1024)} KB)`).join("\n") : "ما كاين حتى CV محفوظ.";
+			return `${list}\n\nباش تحفظ ولا تبدل: ابعث ملف PDF للبوت واكتب في التعليق /cv en (ولا fr، de، it).`;
+		}
+		case "mcp":
+			return mcpCommand(args, ctx);
 		case "runs":
 			return runsCommand(args, ctx);
 		case "resume":
@@ -311,4 +333,50 @@ async function contactedCommand(args: string, ctx: CommandContext): Promise<stri
 	const list = await listContacted(env.DB, 100);
 	if (!list.length) return "القائمة فارغة. زيد اللي راسلتهم بـ: /contacted add <إيميلات ولا مواقع>";
 	return `اللي راسلتهم (${list.length}${list.length === 100 ? "+" : ""}):\n` + list.join("\n");
+}
+
+// ---------------- Phase 4: MCP ----------------
+
+async function mcpCommand(args: string, ctx: CommandContext): Promise<string> {
+	const { env } = ctx;
+	const servers = loadMcpServers(env.MCP_SERVERS);
+	const [sub, name, tool, ...rest] = args.trim().split(/\s+/);
+	if (!sub) {
+		if (!servers.length) return "ما كاين حتى خادم MCP. زيدهم في MCP_SERVERS (شوف README.ar.md).";
+		return servers.map((s) => `${s.name}: ${new URL(s.url).hostname}${s.allow ? ` (مسموح: ${s.allow.join(", ")})` : ""}`).join("\n");
+	}
+	const cfg = servers.find((s) => s.name === (name ?? "").toLowerCase());
+	if (!cfg) return `ما لقيتش الخادم "${name ?? ""}". شوف /mcp`;
+	const client = clientFor(env as unknown as Record<string, unknown>, cfg, ctx.fetchImpl);
+	try {
+		await client.initialize();
+		if (sub === "tools") {
+			const tools = await client.listTools();
+			if (!tools.length) return "الخادم ما عندو حتى أداة.";
+			return tools
+				.slice(0, 40)
+				.map((t) => `- ${t.name}${cfg.allow && !cfg.allow.includes(t.name) ? " (ممنوعة)" : ""}: ${(t.description ?? "").slice(0, 90)}`)
+				.join("\n");
+		}
+		if (sub === "call") {
+			if (!tool) return "مثال: /mcp call zapier gmail_find_email {\"query\":\"from:troy\"}";
+			if (cfg.allow && !cfg.allow.includes(tool)) return `الأداة ${tool} ماهيش في القائمة المسموحة لـ ${cfg.name}.`;
+			let toolArgs: Record<string, unknown> = {};
+			const raw = rest.join(" ").trim();
+			if (raw) {
+				try {
+					const parsed = JSON.parse(raw) as unknown;
+					if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("x");
+					toolArgs = parsed as Record<string, unknown>;
+				} catch {
+					return "الـ arguments لازم يكونو JSON object. مثال: {\"query\":\"jobs\"}";
+				}
+			}
+			const out = await client.callTool(tool, toolArgs);
+			return `نتيجة ${cfg.name}/${tool}:\n${out.slice(0, 3500)}`;
+		}
+		return "استعمل: /mcp ولا /mcp tools <اسم> ولا /mcp call <اسم> <أداة> {json}";
+	} catch (err) {
+		return `MCP (${cfg.name}) ما خدمش: ${err instanceof Error ? err.message.slice(0, 200) : "خطأ"}`;
+	}
 }

@@ -85,6 +85,16 @@
 		"SEARCH_PROVIDER_ORDER": "tavily,gemini,brave",
 		"WEB_RESEARCH": "on",
 		"JINA_READER": "off",
-		"OWNER_EMAIL": "sifano33rd@gmail.com"
+		"OWNER_EMAIL": "sifano33rd@gmail.com",
+		/** Phase 4: email sending (GMAIL_ADDRESS and GMAIL_APP_PASSWORD are Secrets), media models, MCP. */
+		"EMAIL_FROM_NAME": "Seif Eddine Merabet",
+		"EMAIL_DAILY_LIMIT": "20",
+		"SMTP_HOST": "smtp.gmail.com",
+		"SMTP_PORT": "465",
+		"GROQ_WHISPER_MODEL": "whisper-large-v3-turbo",
+		"GROQ_VISION_MODEL": "meta-llama/llama-4-scout-17b-16e-instruct",
+		"WORKERS_AI_WHISPER_MODEL": "@cf/openai/whisper-large-v3-turbo",
+		/** Example: [{"name":"zapier","url":"https://mcp.zapier.com/api/mcp/mcp","token_secret":"MCP_TOKEN_ZAPIER"}] */
+		"MCP_SERVERS": "[]"
 	}
 }

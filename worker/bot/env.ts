@@ -22,6 +22,17 @@ export interface BotEnv {
 	WEB_RESEARCH?: string;
 	JINA_READER?: string;
 	OWNER_EMAIL?: string;
+	/** Phase 4: email sending (Secrets: GMAIL_ADDRESS, GMAIL_APP_PASSWORD), media models, MCP servers. */
+	GMAIL_ADDRESS?: string;
+	GMAIL_APP_PASSWORD?: string;
+	EMAIL_FROM_NAME?: string;
+	EMAIL_DAILY_LIMIT?: string;
+	SMTP_HOST?: string;
+	SMTP_PORT?: string;
+	GROQ_WHISPER_MODEL?: string;
+	GROQ_VISION_MODEL?: string;
+	WORKERS_AI_WHISPER_MODEL?: string;
+	MCP_SERVERS?: string;
 	/** Phase 2: Cloudflare Workflow that runs multi-agent jobs (binding from wrangler.jsonc). */
 	AGENT_WORKFLOW?: AgentWorkflowBinding;
 }

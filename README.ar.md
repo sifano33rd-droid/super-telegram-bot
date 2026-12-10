@@ -1,4 +1,4 @@
-# بوت الوكلاء الذكي (Sifano Agent Bot) - المراحل 1، 2 و 3
+# بوت الوكلاء الذكي (Sifano Agent Bot) - المراحل 1 حتى 4
 
 نظام وكلاء ذكاء اصطناعي يخدم عبر Telegram (البوت: @Sifanoagentbot)، مستضاف على Cloudflare Workers، والذاكرة في Cloudflare D1.
 
@@ -43,8 +43,45 @@
 
 > صراحة: البحث يجيب الصفحات اللي فيها الإيميل مكتوب برك. بزاف شركات ما تكتبش الإيميل وتخدم بالفورمولار، في هذي الحالة يعطيك رابط صفحة التوظيف. وحتى الإيميل الصحيح لازم تشوف بعينك الصفحة قبل ما تبعث.
 
-## واش مازال (المراحل الجاية)
-- المرحلة 4: الصور والرسائل الصوتية، وربط أدوات خارجية (MCP)، وإرسال الإيميلات بعد موافقتك.
+## واش زاد في المرحلة 4
+### الرسائل الصوتية
+- ابعث رسالة صوتية (بالدارجة، العربية، الفرنسية ولا الإنجليزية): البوت يكتبلك واش سمع، ومن بعد يجاوب عليها كأنها رسالة مكتوبة.
+- مزودي تحويل الصوت لنص بالترتيب: Groq Whisper (نفس مفتاح Groq، مجاني) > Gemini > Workers AI.
+- الحد: 20MB (حد Telegram).
+
+### الصور
+- ابعث صورة (إعلان عمل، وثيقة، سكرين شوت) ومعاها سؤال ولا بلا سؤال.
+- البوت ينسخ النص المهم، ولإعلانات العمل يطلع: الشركة، الخدمة، البلاد، الشروط، الراتب، آخر أجل، كيفاش تقدم.
+- ما يكتب حتى إيميل ولا رقم ما يبانش واضح في الصورة.
+- المزودين: Gemini > Groq (Llama 4 Scout).
+
+### بعث الإيميلات بعد موافقتك فقط
+1. `/compose jobs@hotel.hr طلب عمل reception لموسم 2027 بالإنجليزية`
+2. وكيل الإيميل يكتب الموضوع والنص، والبوت يوريهولك كامل مع 3 أزرار: "ابعث مع CV"، "ابعث بلا CV"، "ألغِ".
+3. *ما يتبعث والو حتى تضغط على الزر.* الضغط مرتين ما يبعثش زوج مرات.
+4. كي يتبعث: يتسجل في `/outbox`، يتزاد للقائمة `/contacted`، وتلقاه في Sent تاع Gmail.
+- إذا بعثت لنفس العنوان قبل، يعطيك تنبيه.
+- حد يومي: 20 إيميل (EMAIL_DAILY_LIMIT) باش ما يتبلوكاش حساب Gmail.
+- أي إيميل مخترع في النص (ماشي تاعك وماشي اللي كتبتو انت) يتحذف تلقائيا.
+- `/outbox` يوريك كل الإيميلات وحالتها، و`/outbox رقم` يعاود يفتح وحدة مع الأزرار (إذا ما تبعثتش).
+
+### الـ CV
+- ابعث ملف PDF للبوت واكتب في التعليق `/cv en` (ولا `/cv fr`).
+- الإيميلات بالفرنسية تاخذ CV الفرنسي، والباقي الإنجليزي.
+- الحد: حوالي 1.4MB (حد D1). إذا كبير، صغّرو بـ Compress PDF.
+- `/cv` يوريك واش محفوظ.
+
+### أدوات خارجية (MCP)
+- البوت يقدر يتصل بخوادم MCP (Streamable HTTP) كيما Zapier MCP ولا أي خادم MCP عندو رابط https.
+- `/mcp` قائمة الخوادم، `/mcp tools اسم` الأدوات، `/mcp call اسم أداة {"key":"value"}` تشغيل أداة.
+- الأدوات ما تخدمش وحدها: غير كي تكتب انت `/mcp call`. وتقدر تحدد قائمة الأدوات المسموحة (allow).
+- الإعداد: في `wrangler.jsonc` بدل `MCP_SERVERS`، مثال:
+  `[{"name":"zapier","url":"https://...رابط MCP تاعك...","token_secret":"MCP_TOKEN_ZAPIER","allow":["gmail_find_email"]}]`
+  والتوكن تحطو Secret باسم `MCP_TOKEN_ZAPIER`.
+
+## واش مازال
+- الوكلاء يستعملو أدوات MCP وحدهم (بموافقتك) في `/run`.
+- قراية ملفات PDF (ماشي غير حفظ الـ CV).
 - المرحلة 4: الصور والرسائل الصوتية.
 
 > ملاحظة صريحة: في المرحلة 1 الوكلاء ما عندهمش أنترنت. ما يخترعوش إيميلات ولا روابط، ويقولولك وين تتحقق.
@@ -66,6 +103,12 @@
 | /resume رقم | كمّل مهمة حبست ولا ناقصة |
 | /cancel رقم | وقف مهمة |
 | /contacted | اللي راسلتهم (add / del) |
+| /compose إيميل طلب | يكتب إيميل ويستنى موافقتك بالأزرار |
+| /outbox | الإيميلات وحالتها |
+| /cv | الـ CV المحفوظ |
+| /mcp | أدوات خارجية |
+| رسالة صوتية | يسمعها ويجاوب |
+| صورة | يقراها ويشرحها |
 | /tasks | آخر 10 مهام |
 | /memory | عرض الذاكرة |
 | /memory add نص | زيد معلومة للذاكرة |
@@ -91,6 +134,7 @@ GitHub > المستودع > Settings > Danger Zone > Change visibility > Private
 2. انسخ كامل محتوى الملف `migrations/0001_init.sql` والصقو في الـ Console > Execute.
 3. من بعد دير نفس الحاجة بالملف `migrations/0002_jobs.sql` (جداول المرحلة 2).
 4. ومن بعد `migrations/0003_web.sql` (المرحلة 3). *مرة وحدة برك*: إذا عاودتو يعطيك خطأ "duplicate column"، ماشي مشكل.
+5. ومن بعد `migrations/0004_phase4.sql` (المرحلة 4: الإيميلات والـ CV).
 
 ### 4. المفاتيح المجانية (ما تبعثهم لحتى واحد)
 - Gemini: aistudio.google.com > Get API key.
@@ -111,6 +155,15 @@ Workers & Pages > `super-telegram-bot` > Settings > Variables and Secrets > Add 
 | GROQ_API_KEY | مفتاح Groq |
 | TAVILY_API_KEY | مفتاح Tavily (للبحث) |
 | BRAVE_API_KEY | اختياري: مفتاح Brave |
+| GMAIL_ADDRESS | sifano33rd@gmail.com (باش يبعث الإيميلات) |
+| GMAIL_APP_PASSWORD | App Password تاع Gmail (ماشي كلمة السر العادية، شوف تحت) |
+
+### كيفاش تجيب App Password تاع Gmail (من التيليفون)
+1. لازم Google 2-Step Verification يكون مفعل: myaccount.google.com > Security > 2-Step Verification.
+2. افتح myaccount.google.com/apppasswords
+3. اكتب اسم (مثلا Telegram bot) > Create.
+4. ينطيك 16 حرف. حطهم في Cloudflare كـ Secret باسم GMAIL_APP_PASSWORD.
+5. إذا حبيت توقف البوت من البعث: امسح الـ App Password من نفس الصفحة.
 
 اختياري (مزود آخر متوافق مع OpenAI، مثلا OpenRouter): `OPENAI_COMPAT_BASE_URL` و `OPENAI_COMPAT_API_KEY` و `OPENAI_COMPAT_MODEL`.
 
@@ -141,6 +194,10 @@ https://api.telegram.org/botTOKEN/setWebhook?url=https://super-telegram-bot.YOUR
    لازم توصلك الخطة، ومن بعد رسائل التقدم، ومن بعد النتيجة النهائية.
 7. ابعث `/status` وشوف "البحث في الأنترنت: tavily > gemini".
 8. ابعث `/job فنادق في كرواتيا تشغل أجانب في الاستقبال 2027` ولازم يجي الجواب مع "المصادر:" والروابط.
+9. ابعث رسالة صوتية قصيرة: لازم يجاوبك "سمعت: ..." ومن بعد الجواب.
+10. ابعث صورة إعلان عمل: لازم يطلعلك المعلومات تاعو.
+11. ابعث ملف CV PDF مع التعليق `/cv en`.
+12. جرب الإرسال لروحك أول: `/compose sifano33rd@gmail.com تجربة طلب عمل reception` واضغط "ابعث مع CV"، وشوف إذا وصلك.
 
 ## إذا ما خدمش
 | المشكل | الحل |
@@ -154,6 +211,11 @@ https://api.telegram.org/botTOKEN/setWebhook?url=https://super-telegram-bot.YOUR
 | `/run` يقول "بديت" وما يجي والو | شوف Workers & Pages > Workflows > agent-workflow وشوف الخطوة اللي فشلت. من بعد `/resume رقم` |
 | الجواب فيه "بلا بحث في الأنترنت" | ما زدتش TAVILY_API_KEY ولا GEMINI_API_KEY، ولا WEB_RESEARCH = off |
 | "البحث ما جاب حتى نتيجة" | الحصة المجانية كملت ولا البحث صعيب. شوف `/status` وعاود بكلمات أوضح |
+| "Gmail رفض الدخول" | استعمل App Password (16 حرف) ماشي كلمة السر، وتأكد من GMAIL_ADDRESS |
+| الإيميل ما تبعثش: SMTP timeout | Gmail ولا Cloudflare حبسو الاتصال. عاود من `/outbox رقم`. إذا بقى، بدل SMTP_PORT لـ 465 (هو الأصلي) |
+| الصوت ما تفهمش | تحقق من GROQ_API_KEY ولا GEMINI_API_KEY |
+| الـ CV كبير بزاف | صغّرو أقل من 1.4MB |
+| MCP: الخادم رفض الدخول | التوكن غالط ولا ماهوش في Secrets باسم token_secret |
 | المهمة "كملت ناقصة" | مزود AI كمل الحد المجاني. استنى شوية وابعث `/resume رقم` |
 
 السجلات: Workers & Pages > super-telegram-bot > Logs (ما فيهاش أسرار).
@@ -164,6 +226,8 @@ https://api.telegram.org/botTOKEN/setWebhook?url=https://super-telegram-bot.YOUR
 - Gemini وGroq المجانيين: حد في الدقيقة واليوم. كي يكمل، النظام يبدل وحدو للمزود الجاي.
 - Workers AI: حصة يومية مجانية صغيرة، يستعمل كآخر حل.
 - Workflows: موجود في الخطة المجانية تاع Workers بحدود (عدد الخطوات والتشغيلات). تحقق من الحدود الحالية في developers.cloudflare.com/workflows.
+- Groq Whisper المجاني: حوالي 2000 رسالة صوتية في اليوم (تحقق في console.groq.com).
+- Gmail: الحساب العادي يقدر يبعث حتى 500 إيميل في اليوم، بصح البوت محدود بـ 20 باش ما يتبلوكاش.
 - Tavily المجاني: 1000 بحث في الشهر. كل `/job` ولا `/research` ياكل من 1 حتى 3 بحوث (ومن الكاش ما ياكل والو).
 - Gemini Search المجاني: حصة يومية على Flash (تحقق في ai.google.dev/pricing).
 - كل `/run` ياكل بين 3 و 6 طلبات AI (خطة + جزء لكل وكيل + مدقق). استعملو للطلبات الكبيرة، والطلبات الصغيرة ابعثها بالأوامر العادية.
@@ -187,6 +251,10 @@ npm run build && npx wrangler deploy --dry-run
 - `worker/tools/research.ts` : أسئلة البحث، الأدلة، وحذف الإيميلات والروابط اللي ماشي من المصادر
 - `worker/agents/tooled.ts` : تشغيل الوكيل مع أدواتو
 - `worker/db/contacted.ts` : قائمة اللي راسلتهم
+- `worker/media/` : تحميل ملفات Telegram، تحويل الصوت لنص، قراية الصور
+- `worker/email/` : بناء الإيميل (MIME)، SMTP، المسودات والأزرار
+- `worker/db/outbox.ts` : الإيميلات والـ CV
+- `worker/tools/mcp.ts` : عميل MCP
 - `worker/db/store.ts` : الوصول لـ D1
-- `migrations/0001_init.sql` و `0002_jobs.sql` و `0003_web.sql` : الجداول
+- `migrations/0001_init.sql` حتى `0004_phase4.sql` : الجداول
 - `test-unit/` : الاختبارات

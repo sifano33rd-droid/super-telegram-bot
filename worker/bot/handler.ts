@@ -1,15 +1,25 @@
 /** Telegram webhook entry point: verify, authorise, de-duplicate, rate-limit, then process in the background. */
 import type { BotEnv, WaitUntilCtx } from "./env";
 import { parseCommand, timingSafeEqual } from "./util";
-import { sendText, sendTyping, type TgUpdate } from "./telegram";
-import { handleCommand, runTask } from "./commands";
+import { answerCallback, clearButtons, sendText, sendTyping, sendWithButtons, type TgMessage, type TgUpdate } from "./telegram";
+import { handleCommand, runTask, type CommandReply } from "./commands";
 import * as store from "../db/store";
+import { downloadTelegramFile, FileTooLargeError, TELEGRAM_MAX_DOWNLOAD } from "../media/files";
+import { describeImage, MediaFailedError, transcribeAudio } from "../media/ai-media";
+import { MAX_CV_BYTES, saveCv } from "../db/outbox";
+import { handleOutboxButton } from "../email/flow";
+import type { SmtpConnect } from "../email/smtp";
+
+export interface HandlerDeps {
+	smtpConnect?: SmtpConnect;
+}
 
 export async function handleTelegramWebhook(
 	request: Request,
 	env: BotEnv,
 	ctx: WaitUntilCtx,
 	fetchImpl?: typeof fetch,
+	deps: HandlerDeps = {},
 ): Promise<Response> {
 	if (request.method !== "POST") return new Response("Method Not Allowed", { status: 405 });
 	if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_WEBHOOK_SECRET || !env.ALLOWED_USER_ID) {
@@ -26,10 +36,16 @@ export async function handleTelegramWebhook(
 	} catch {
 		return new Response("Bad Request", { status: 400 });
 	}
+	if (typeof update.update_id !== "number") return new Response("ok");
+	const allowed = String(env.ALLOWED_USER_ID).trim();
+	if (update.callback_query) {
+		if (String(update.callback_query.from?.id ?? "") !== allowed) return new Response("ok");
+		ctx.waitUntil(processCallback(env, update, fetchImpl, deps));
+		return new Response("ok");
+	}
 	const msg = update.message;
-	if (!msg || typeof update.update_id !== "number") return new Response("ok");
-	const fromId = String(msg.from?.id ?? "");
-	if (!fromId || fromId !== String(env.ALLOWED_USER_ID).trim()) {
+	if (!msg) return new Response("ok");
+	if (String(msg.from?.id ?? "") !== allowed) {
 		// Ignore strangers silently: no reply, no processing.
 		console.warn("telegram webhook: ignored message from unauthorised user");
 		return new Response("ok");
@@ -37,6 +53,30 @@ export async function handleTelegramWebhook(
 	// Answer Telegram fast; do the work in the background.
 	ctx.waitUntil(processMessage(env, update, fetchImpl));
 	return new Response("ok");
+}
+
+async function sendReply(token: string, chatId: number, reply: CommandReply, f: typeof fetch): Promise<void> {
+	if (typeof reply === "string") return sendText(token, chatId, reply, f);
+	if (reply.buttons?.length) return sendWithButtons(token, chatId, reply.text, reply.buttons, f);
+	return sendText(token, chatId, reply.text, f);
+}
+
+const replyText = (r: CommandReply) => (typeof r === "string" ? r : r.text);
+
+/** Text (typed or transcribed) goes through commands or the Supervisor. */
+async function respondToText(env: BotEnv, chatId: number, updateId: number, text: string, f: typeof fetch): Promise<void> {
+	const token = env.TELEGRAM_BOT_TOKEN!;
+	await sendTyping(token, chatId, f);
+	const { command, args } = parseCommand(text);
+	let reply: CommandReply;
+	if (command) {
+		reply = await handleCommand(command, args, { env, updateId, chatId, fetchImpl: f });
+	} else {
+		await store.addMessage(env.DB, "user", text);
+		reply = await runTask("supervisor", text, { env, updateId, fetchImpl: f });
+		await store.addMessage(env.DB, "assistant", replyText(reply));
+	}
+	await sendReply(token, chatId, reply, f);
 }
 
 export async function processMessage(env: BotEnv, update: TgUpdate, fetchImpl?: typeof fetch): Promise<void> {
@@ -51,22 +91,17 @@ export async function processMessage(env: BotEnv, update: TgUpdate, fetchImpl?: 
 			await sendText(token, chatId, "بزاف رسائل في دقيقة وحدة. استنى شوية وعاود.", f);
 			return;
 		}
+		const audio = msg.voice ?? msg.audio ?? msg.video_note ?? (msg.document?.mime_type?.startsWith("audio/") ? msg.document : undefined);
+		const image = msg.photo?.length ? pickPhoto(msg.photo) : msg.document?.mime_type?.startsWith("image/") ? msg.document : undefined;
+		if (audio) return await handleVoice(env, msg, audio, update.update_id, f);
+		if (image) return await handleImage(env, msg, image, f);
+		if (msg.document) return await handleDocument(env, msg, f);
 		const text = (msg.text ?? msg.caption ?? "").trim();
 		if (!text) {
-			await sendText(token, chatId, "دروك نفهم غير النص. الصور والصوت يجيو في مرحلة جاية.", f);
+			await sendText(token, chatId, "نفهم النص، الرسائل الصوتية، الصور، وملف PDF للـ CV (مع /cv en).", f);
 			return;
 		}
-		await sendTyping(token, chatId, f);
-		const { command, args } = parseCommand(text);
-		let reply: string;
-		if (command) {
-			reply = await handleCommand(command, args, { env, updateId: update.update_id, chatId, fetchImpl: f });
-		} else {
-			await store.addMessage(env.DB, "user", text);
-			reply = await runTask("supervisor", text, { env, updateId: update.update_id, fetchImpl: f });
-			await store.addMessage(env.DB, "assistant", reply);
-		}
-		await sendText(token, chatId, reply, f);
+		await respondToText(env, chatId, update.update_id, text, f);
 		if (update.update_id % 50 === 0) await store.pruneOld(env.DB);
 	} catch (err) {
 		console.error("telegram processing failed:", err instanceof Error ? err.message : "unknown");
@@ -74,6 +109,111 @@ export async function processMessage(env: BotEnv, update: TgUpdate, fetchImpl?: 
 			await sendText(token, chatId, "صرا مشكل داخلي. عاود من بعد شوية.", f);
 		} catch {
 			// nothing else to do
+		}
+	}
+}
+
+/** Largest photo size that is still small enough for the vision models. */
+function pickPhoto(sizes: NonNullable<TgMessage["photo"]>) {
+	const sorted = [...sizes].sort((a, b) => (b.file_size ?? b.width ?? 0) - (a.file_size ?? a.width ?? 0));
+	return sorted.find((p) => (p.file_size ?? 0) <= 3_500_000) ?? sorted[sorted.length - 1];
+}
+
+async function handleVoice(env: BotEnv, msg: TgMessage, file: NonNullable<TgMessage["voice"]>, updateId: number, f: typeof fetch): Promise<void> {
+	const token = env.TELEGRAM_BOT_TOKEN!;
+	const chatId = msg.chat.id;
+	await sendTyping(token, chatId, f);
+	let transcript: string;
+	try {
+		const { bytes, path } = await downloadTelegramFile(token, file.file_id, Math.min(TELEGRAM_MAX_DOWNLOAD, 19 * 1024 * 1024), f);
+		const mime = file.mime_type || (path.endsWith(".mp3") ? "audio/mpeg" : path.endsWith(".mp4") ? "video/mp4" : "audio/ogg");
+		const filename = path.split("/").pop() || "voice.ogg";
+		const res = await transcribeAudio(env, bytes, mime, filename, f);
+		await store.logProviderAttempts(env.DB, res.attempts);
+		transcript = res.text.trim().slice(0, 4000);
+	} catch (err) {
+		if (err instanceof MediaFailedError) await store.logProviderAttempts(env.DB, err.attempts);
+		const why = err instanceof FileTooLargeError ? "الملف كبير بزاف (أكثر من 20MB)." : err instanceof MediaFailedError ? "مزودي تحويل الصوت ما جاوبوش (تحقق من GROQ_API_KEY ولا GEMINI_API_KEY)." : "ما قدرتش نحمّل الصوت.";
+		await sendText(token, chatId, `ما فهمتش الرسالة الصوتية: ${why}`, f);
+		return;
+	}
+	if (!transcript) {
+		await sendText(token, chatId, "ما سمعت والو في الرسالة الصوتية. عاود بصوت أوضح.", f);
+		return;
+	}
+	await sendText(token, chatId, `سمعت: "${transcript}"`, f);
+	await respondToText(env, chatId, updateId, transcript, f);
+}
+
+async function handleImage(env: BotEnv, msg: TgMessage, file: NonNullable<TgMessage["document"]>, f: typeof fetch): Promise<void> {
+	const token = env.TELEGRAM_BOT_TOKEN!;
+	const chatId = msg.chat.id;
+	await sendTyping(token, chatId, f);
+	const question = (msg.caption ?? "").trim();
+	try {
+		const { bytes, path } = await downloadTelegramFile(token, file.file_id, 10 * 1024 * 1024, f);
+		const mime = file.mime_type || (path.endsWith(".png") ? "image/png" : path.endsWith(".webp") ? "image/webp" : "image/jpeg");
+		const res = await describeImage(env, bytes, mime, question, f);
+		await store.logProviderAttempts(env.DB, res.attempts);
+		await store.addMessage(env.DB, "user", `[صورة] ${question}`.trim());
+		await store.addMessage(env.DB, "assistant", res.text.slice(0, 4000));
+		await sendText(token, chatId, res.text, f);
+	} catch (err) {
+		if (err instanceof MediaFailedError) await store.logProviderAttempts(env.DB, err.attempts);
+		const why = err instanceof FileTooLargeError ? "الصورة كبيرة بزاف (أكثر من 10MB)." : err instanceof MediaFailedError ? "مزودي الصور ما جاوبوش (تحقق من GEMINI_API_KEY ولا GROQ_API_KEY)." : "ما قدرتش نحمّل الصورة.";
+		await sendText(token, chatId, `ما قدرتش نقرا الصورة: ${why}`, f);
+	}
+}
+
+/** PDF with caption "/cv en" (or fr, de, it) is saved as the CV for that language. */
+async function handleDocument(env: BotEnv, msg: TgMessage, f: typeof fetch): Promise<void> {
+	const token = env.TELEGRAM_BOT_TOKEN!;
+	const chatId = msg.chat.id;
+	const doc = msg.document!;
+	const m = /^\/cv(?:@\w+)?\s+(en|fr|de|it|es)\b/i.exec((msg.caption ?? "").trim());
+	if (!m) {
+		await sendText(token, chatId, "باش نحفظ الـ CV: ابعث ملف PDF واكتب في التعليق /cv en (ولا fr، de، it). الصور والصوت نقراهم عادي.", f);
+		return;
+	}
+	if (doc.mime_type !== "application/pdf") {
+		await sendText(token, chatId, "الـ CV لازم يكون PDF.", f);
+		return;
+	}
+	if ((doc.file_size ?? 0) > MAX_CV_BYTES) {
+		await sendText(token, chatId, `الـ CV كبير بزاف (الحد ${Math.round(MAX_CV_BYTES / 1024)} KB). صغّرو (Compress PDF) وعاود.`, f);
+		return;
+	}
+	try {
+		const { bytes } = await downloadTelegramFile(token, doc.file_id, MAX_CV_BYTES, f);
+		const lang = m[1].toLowerCase();
+		const name = (doc.file_name || `CV-${lang}.pdf`).replace(/[^\w.\- ]/g, "_").slice(0, 80);
+		await saveCv(env.DB, lang, name, "application/pdf", bytes);
+		await sendText(token, chatId, `تحفظ الـ CV (${lang}): ${name}. يتبعث مع الإيميلات كي تضغط "ابعث مع CV".`, f);
+	} catch (err) {
+		const why = err instanceof FileTooLargeError ? "كبير بزاف." : "ما قدرتش نحمّلو.";
+		await sendText(token, chatId, `ما تحفظش الـ CV: ${why}`, f);
+	}
+}
+
+export async function processCallback(env: BotEnv, update: TgUpdate, fetchImpl?: typeof fetch, deps: HandlerDeps = {}): Promise<void> {
+	const cq = update.callback_query!;
+	const token = env.TELEGRAM_BOT_TOKEN!;
+	const f = fetchImpl ?? fetch;
+	const chatId = cq.message?.chat.id ?? Number(env.ALLOWED_USER_ID);
+	try {
+		if (!(await store.markUpdateProcessed(env.DB, update.update_id))) return;
+		await answerCallback(token, cq.id, "راني نخدم...", f);
+		const data = cq.data ?? "";
+		if (!data.startsWith("ob:")) return;
+		const result = await handleOutboxButton(env, data, deps.smtpConnect);
+		if (cq.message && !result.includes("تعاود من")) await clearButtons(token, chatId, cq.message.message_id, f);
+		await sendText(token, chatId, result, f);
+	} catch (err) {
+		console.error("callback failed:", err instanceof Error ? err.message : "unknown");
+		try {
+			await sendText(token, chatId, "صرا مشكل داخلي في الزر. شوف /outbox", f);
+		} catch {
+			// ignore
 		}
 	}
 }
