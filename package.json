@@ -50,7 +50,9 @@
 		"dev": "vite",
 		"lint": "eslint .",
 		"preview": "npm run build && vite preview",
-		"test": "vitest run"
+		"test": "vitest run",
+		"test:unit": "vitest run --config vitest.unit.config.ts",
+		"db:migrate:remote": "wrangler d1 migrations apply sifano-agent-db --remote"
 	},
 	"type": "module"
 }

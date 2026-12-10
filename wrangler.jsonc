@@ -9,7 +9,8 @@
 	"compatibility_date": "2025-10-08",
 	"assets": {
 		"directory": "./dist",
-		"not_found_handling": "single-page-application"
+		"not_found_handling": "single-page-application",
+		"run_worker_first": ["/telegram/*", "/health", "/api/*", "/ws"]
 	},
 	"observability": {
 		"enabled": true
@@ -49,5 +50,30 @@
 			"new_sqlite_classes": ["WorkflowStatusDO"]
 		}
 	],
-	"upload_source_maps": true
+	"upload_source_maps": true,
+	/**
+	 * Telegram multi-agent bot (added)
+	 * D1: create the database in Cloudflare Dashboard (Storage & Databases > D1) named "sifano-agent-db",
+	 * then paste its Database ID below. See README.ar.md.
+	 */
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "sifano-agent-db",
+			"database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID",
+			"migrations_dir": "migrations"
+		}
+	],
+	/** Workers AI: free daily allowance, used as the last fallback model. */
+	"ai": {
+		"binding": "AI"
+	},
+	/** Non-secret settings. Secrets (tokens, API keys) go in Cloudflare Secrets, never here. */
+	"vars": {
+		"AI_PROVIDER_ORDER": "gemini,groq,custom,workers-ai",
+		"GEMINI_MODEL": "gemini-2.5-flash",
+		"GROQ_MODEL": "llama-3.3-70b-versatile",
+		"WORKERS_AI_MODEL": "@cf/meta/llama-3.1-8b-instruct",
+		"RATE_LIMIT_PER_MINUTE": "20"
+	}
 }
