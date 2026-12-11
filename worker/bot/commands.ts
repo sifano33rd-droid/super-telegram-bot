@@ -17,6 +17,7 @@ import { searchProviders } from "../tools/web";
 import { composeEmail, outboxCommand, type Reply } from "../email/flow";
 import { listCvs } from "../db/outbox";
 import { allMcpServers, clientFor, maskUrl } from "../tools/mcp";
+import { runSelfTest, formatSelfTest } from "./selftest";
 
 export type CommandReply = string | Reply;
 
@@ -46,6 +47,7 @@ export const HELP_TEXT = [
 	"/audit - آخر العمليات الخارجية (بلا مفاتيح)",
 	"/models - الموديلات المجانية، الترتيب، والحالة",
 	"/usage - الاستعمال تاع اليوم",
+	"/selftest - فحص حقيقي للنظام (قاعدة البيانات، الموديلات، Zapier، Telegram)",
 	"/help - المساعدة",
 	"",
 	"أي رسالة بلا أمر يجاوب عليها المشرف (Supervisor).",
@@ -97,6 +99,8 @@ export async function handleCommand(cmd: string, args: string, ctx: CommandConte
 				.join("\n\n");
 			return `الوكلاء في المحادثة العادية (المنسق يختار واحد حسب طلبك):\n\n${specialists}\n\nوكلاء المهام الكبيرة (/run) والأوامر:\n\n${legacy}`;
 		}
+		case "selftest":
+			return formatSelfTest(await runSelfTest(env, { fetchImpl: ctx.fetchImpl }));
 		case "status": {
 			const providers = buildProviders(env, Boolean(env.AI)).map((p) => `${p.name} (${p.model})`);
 			const usage = await store.providerUsageToday(env.DB);

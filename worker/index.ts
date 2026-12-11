@@ -8,6 +8,7 @@ import { handleSetup } from "./bot/setup";
 import { handleFileLink } from "./bot/file-link";
 import { withConfig } from "./db/config";
 import type { BotEnv } from "./bot/env";
+import { timingSafeEqual } from "./bot/util";
 
 /**
  * Main Worker fetch handler
@@ -35,6 +36,16 @@ export default {
 		}
 		if (url.pathname === "/health") {
 			return Response.json({ ok: true, service: "super-telegram-bot" });
+		}
+
+		// Demo workflow routes (template leftovers, not used by the bot): locked so strangers
+		// cannot start Workflow runs on this account. Admin header = TELEGRAM_WEBHOOK_SECRET.
+		if (url.pathname.startsWith("/api/") || url.pathname === "/ws") {
+			const cfg = await withConfig(env as unknown as BotEnv);
+			const key = request.headers.get("X-Admin-Key") ?? "";
+			if (!cfg.TELEGRAM_WEBHOOK_SECRET || !timingSafeEqual(key, cfg.TELEGRAM_WEBHOOK_SECRET)) {
+				return Response.json({ error: "Not Found" }, { status: 404 });
+			}
 		}
 
 		// API: Start a new workflow instance
